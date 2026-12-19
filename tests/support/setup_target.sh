@@ -80,12 +80,22 @@ sleep 1
 
 # known_hosts : la cible normale est connue ; celle « reflashée » est connue
 # avec une AUTRE clé (celle de host) ; l'inconnue n'y est pas.
-KH="${HOME}/.ssh/known_hosts"
+# Lancé avec sudo (GitHub Actions, poste de dev) : les tests tournent ensuite
+# sous l'utilisateur d'origine, c'est donc SON known_hosts et lui qui doit
+# pouvoir lire la clé cliente et les journaux.
+RUN_USER="${SUDO_USER:-$(id -un)}"
+RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
+KH="${RUN_HOME:-$HOME}/.ssh/known_hosts"
 mkdir -p "$(dirname "$KH")"
 touch "$KH"
 sed -i "/^\[127.0.0.1\]:\($PORT\|$PORT_UNKNOWN\|$PORT_CHANGED\) /d" "$KH"
 echo "[127.0.0.1]:$PORT $(cut -d' ' -f1,2 host.pub)" >> "$KH"
 echo "[127.0.0.1]:$PORT_CHANGED $(cut -d' ' -f1,2 host.pub)" >> "$KH"
+if [ "$RUN_USER" != root ]; then
+  chown "$RUN_USER" "$(dirname "$KH")" "$KH" "$BASE/user" "$BASE/user.pub"
+  chmod 700 "$(dirname "$KH")"
+  chmod 644 "$BASE"/sshd_*.log 2>/dev/null || true
+fi
 
 cat > env <<ENV
 export LUCARNE_TEST_HOST=127.0.0.1
