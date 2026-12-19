@@ -8,3 +8,4 @@ pub mod log;
 pub mod monitor;
 pub mod remote;
 pub mod session;
+pub mod snippets;

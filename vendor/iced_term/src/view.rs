@@ -328,7 +328,20 @@ impl<'a> TerminalView<'a> {
                 modifiers,
                 text,
                 ..
-            } => match &key {
+            } => {
+                // Touches réservées par l'application : on ne les envoie pas
+                // au shell et on ne capture pas l'événement. Ajout Lucarne.
+                let kind = match &key {
+                    Key::Character(k) => Some(InputKind::Char(k.to_ascii_lowercase())),
+                    Key::Named(code) => Some(InputKind::KeyCode(*code)),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    if self.term.pass_keys.iter().any(|(k, m)| *k == kind && *m == *modifiers) {
+                        return None;
+                    }
+                }
+                match &key {
                 // Use the physical character key for bindings even when text is None (e.g., Ctrl/Cmd combos)
                 Key::Character(k) => {
                     let lower = k.to_ascii_lowercase();
@@ -353,7 +366,7 @@ impl<'a> TerminalView<'a> {
                     );
                 },
                 _ => {},
-            },
+            }},
             _ => {},
         }
 

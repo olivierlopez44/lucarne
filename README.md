@@ -47,8 +47,18 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 **Terminal**
 - **Clic droit** : menu Copier (sélection) / Coller / Tout effacer (écran + historique)
 - **Barre de défilement** fine à droite dès qu'il y a de l'historique ; on peut la glisser
+- Les noms trop longs (fichiers, sessions, onglets, chemins de l'historique) sont **coupés avec « … »** en gardant la fin et l'extension (`Mission.Imp…x264.mkv`) ; le nom complet s'affiche au survol
 - **Journal de session** (bouton ⊙ Journal au-dessus du terminal) : tout ce qui s'affiche est écrit dans un fichier texte, **une ligne = une heure** (`[2026-12-19 00:08:30] diffusion: vm 6821`). Couleurs et séquences d'échappement retirées, retours chariot (barres de progression) gérés. Un dossier par session, un fichier par démarrage : `Documents/Lucarne/journaux/<session>/<date>.log`. Badge **REC** sur l'onglet. Option « Enregistrer automatiquement chaque session » et dossier réglables dans ⚙ Préférences. Une reconnexion est notée dans le journal.
 - Panneaux redimensionnables, largeurs mémorisées
+
+**Commandes favorites** (icône ⚡ en bas de la barre latérale, ou « + Commande favorite » au-dessus du terminal)
+- Une commande = un nom, une ou plusieurs lignes, et en option :
+  - un **raccourci clavier** : F1 à F12 (avec Ctrl/Alt/Maj si besoin), Alt+lettre ou Ctrl+Maj+lettre. On clique sur « Choisir une touche » puis on appuie dessus. Le terminal ne reçoit plus cette touche ; Ctrl+lettre et les lettres seules sont refusées pour ne pas casser la frappe ni Ctrl+C/Ctrl+R ;
+  - une **abréviation** : on tape `toto` seul sur la ligne puis Entrée, Lucarne efface `toto` et envoie `shutdown -h now` à la place. Rien à configurer sur la cible, ça marche sur toutes. Par sécurité, elle ne se déclenche que si Lucarne est sûr de ce qui est tapé : après une flèche, Tab, un collage ou Ctrl+R, la ligne part telle quelle. Pas de développement dans vi, nano, top, less (programmes plein écran).
+- **Pour** toutes les sessions, un groupe, ou une seule session. Si deux commandes ont la même abréviation, celle de la session passe avant celle du groupe, puis « toutes ».
+- Boutons au-dessus du terminal (clic droit : modifier). En **diffusion**, la commande part sur toutes les cibles cochées.
+- **Confirmation** à la demande, et **toujours** pour ce qui arrête, efface ou reflashe : `shutdown`, `reboot`, `halt`, `poweroff`, `mkfs`, `dd … of=/dev/…`, `rm -rf /`, `fw_setenv`, `flash_erase`, `sysupgrade`… Un bandeau affiche la commande et les cibles visées ; Annuler efface l'abréviation tapée.
+- Option « Appuyer sur Entrée » décochée : la commande est juste écrite, à compléter (ex. `journalctl -u `).
 
 **Performances de la cible** (comme la barre de MobaXterm)
 - Sous le terminal : courbe CPU, **CPU %**, **mémoire** utilisée/totale, **disque** principal, **débit réseau** ↓/↑ (hors `lo`), **température** la plus haute si la cible en expose (`/sys/class/thermal`). Survole un élément pour sa légende.
@@ -141,11 +151,12 @@ cargo test                 # tout
 cargo test sudo            # seulement les tests dont le nom contient « sudo »
 ```
 
-102 tests, répartis en quatre groupes :
+118 tests, répartis en quatre groupes :
 
 | Où | Quoi | Combien |
 |---|---|---|
 | `src/remote.rs` (`mod tests`) | Chemins, protection des noms pour le shell, tailles, messages d'erreur, `known_hosts`, tri, droits valides, génération de clé. Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), droits conservés, déplacement sudo, installation de clé sans doublon | 25 |
+| `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
 | `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
 | `src/session.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs` | Sessions, anciens fichiers de config, fichiers du PC, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre) | 20 |
 | `src/main.rs`, `src/view.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances** | 31 |

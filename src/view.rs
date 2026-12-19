@@ -30,6 +30,8 @@ impl App {
             view_about()
         } else if self.history_open {
             self.view_history()
+        } else if self.snippets_open {
+            self.view_snippets()
         } else if let Some(s) = &self.editor {
             view_editor(s, self.store.groups(), &self.key_assist, self.store.sessions.iter().all(|x| x.id != s.id))
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
@@ -39,7 +41,7 @@ impl App {
                     .height(Length::Fill)
                     .style(st::bg(st::c().bg)),
                 splitter(Split::Files, self.drag),
-                view_terminal(tab, self.mon_open, self.store.prefs.monitor),
+                view_terminal(tab, self.mon_open, self.store.prefs.monitor, self.snippet_bar(tab), self.snippet_confirm_banner()),
             ]
             .height(Length::Fill)
             .into()
@@ -286,6 +288,7 @@ impl App {
         };
         let items = [
             b(if light { ic::MOON } else { ic::SUN }, Msg::ToggleTheme, if light { "Thème sombre" } else { "Thème clair" }),
+            b(ic::ZAP, Msg::OpenSnippets(None), "Commandes favorites"),
             b(ic::HISTORY, Msg::OpenHistory, "Historique des transferts"),
             b(ic::SETTINGS, Msg::OpenPrefs, "Préférences"),
             b(ic::INFO, Msg::OpenAbout, "À propos et raccourcis"),
@@ -308,9 +311,14 @@ impl App {
             .style(st::bg(if open { st::alpha(st::c().accent, 0.12) } else { st::c().surface }));
 
         let one_line = |t: text::Text<'a>| t.wrapping(Wrapping::None).width(Length::Fill);
+        // Place réelle du texte : largeur de la barre moins l'icône, les marges
+        // et, au survol, les boutons d'action.
+        let room = self.store.layout.sidebar_width - 12.0 - 28.0 - 10.0 - 24.0 - if hovered { 5.0 * 24.0 } else { 0.0 };
+        let name = crate::fit::end(&s.label(), crate::fit::Face::Ui, 13.0, room);
+        let addr = crate::fit::middle(&format!("{}@{}:{}", s.user, s.host, s.port), crate::fit::Face::Mono, 11.0, room, 6);
         let body = column![
-            one_line(text(s.label()).size(13).font(st::UI_MEDIUM)),
-            one_line(text(format!("{}@{}:{}", s.user, s.host, s.port)).size(11).font(st::MONO).color(st::c().faint)),
+            one_line(text(name).size(13).font(st::UI_MEDIUM)),
+            one_line(text(addr).size(11).font(st::MONO).color(st::c().faint)),
         ]
         .spacing(2)
         .width(Length::Fill)
@@ -373,7 +381,7 @@ impl App {
             }
             chip = chip
                 .push(container(Space::new().width(6).height(6)).style(st::dot(conn_color(&t.files.conn))))
-                .push(text(tab_label(&self.tabs, i)).size(12.5));
+                .push(text(crate::fit::end(&tab_label(&self.tabs, i), crate::fit::Face::Ui, 12.5, 170.0)).size(12.5).wrapping(Wrapping::None));
             if t.log_path.is_some() {
                 chip = chip.push(hint(text("REC").size(9.5).font(st::UI_SEMI).color(st::c().danger), "Journal en cours"));
             }
@@ -480,8 +488,305 @@ impl App {
     }
 
     /// Historique des transferts.
+    /// Boutons des commandes favorites de la session, au-dessus du terminal.
+    fn snippet_bar<'a>(&'a self, tab: &'a Tab) -> Element<'a, Msg> {
+        let list = lucarne::snippets::for_session(&self.store.snippets, &tab.session);
+        let ready = tab.term.is_some();
+        let mut r = row![].spacing(6).align_y(Alignment::Center);
+        for sn in &list {
+            let mut chip = row![
+                icon(ic::ZAP).size(11).color(if sn.needs_confirm() { st::c().danger } else { st::c().accent }),
+                text(crate::fit::end(&sn.label(), crate::fit::Face::Ui, 12.0, 150.0)).size(12).wrapping(Wrapping::None),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            if !sn.key.is_empty() {
+                chip = chip.push(container(text(&sn.key).size(9.5).font(st::MONO).color(st::c().muted)).padding([0, 4]).style(st::key_badge));
+            }
+            let tip = format!(
+                "{}{}{}\nClic droit : modifier",
+                sn.command.lines().next().unwrap_or(""),
+                if sn.abbrev.is_empty() { String::new() } else { format!("\nAbréviation : {} + Entrée", sn.abbrev) },
+                if sn.needs_confirm() { "\nDemande confirmation" } else { "" },
+            );
+            let btn = button(chip).style(st::outline).padding([3, 8]).on_press_maybe(ready.then_some(Msg::RunSnippet(sn.id)));
+            r = r.push(
+                mouse_area(tooltip(btn, container(text(tip).size(11.5)).padding([4, 8]).style(st::tooltip_box), tooltip::Position::Bottom).gap(4))
+                    .on_right_press(Msg::OpenSnippets(Some(sn.id))),
+            );
+        }
+        let add = button(
+            row![icon(ic::PLUS).size(12), text(if list.is_empty() { "Commande favorite" } else { "" }).size(11.5)]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .style(st::ghost)
+        .padding([3, 6])
+        .on_press(Msg::NewSnippet);
+        r = r.push(hint(add, "Nouvelle commande favorite (bouton, raccourci, abréviation)"));
+        if !list.is_empty() {
+            r = r.push(hint(button(icon(ic::SETTINGS).size(12)).style(st::ghost).padding([3, 6]).on_press(Msg::OpenSnippets(None)), "Gérer les commandes"));
+        }
+        scrollable(r)
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
+            .width(Length::Fill)
+            .into()
+    }
+
+    /// Bandeau « Envoyer cette commande ? » (commande dangereuse ou demandée).
+    fn snippet_confirm_banner(&self) -> Option<Element<'_, Msg>> {
+        let (id, _) = self.snippet_confirm?;
+        let sn = self.store.snippets.iter().find(|x| x.id == id)?;
+        let a = self.active?;
+        let mut n = 1;
+        if self.broadcast && self.tabs[a].broadcast_on {
+            n += self.tabs.iter().enumerate().filter(|(i, t)| *i != a && t.broadcast_on && matches!(t.files.conn, Conn::Ready(_))).count();
+        }
+        let target = if n > 1 { format!("{} et {} autre(s) cible(s) en diffusion", self.tabs[a].session.label(), n - 1) } else { self.tabs[a].session.label() };
+        Some(
+            container(
+                row![
+                    icon(ic::ALERT).size(16).color(st::c().danger),
+                    column![
+                        text(format!("Envoyer « {} » ?", sn.label())).size(12.5).font(st::UI_MEDIUM),
+                        text(crate::fit::end(&sn.command.replace('\n', " ; "), crate::fit::Face::Mono, 11.5, 360.0)).size(11.5).font(st::MONO),
+                        text(format!("vers {target}")).size(11).color(st::c().muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(text("Annuler").size(12.5)).style(st::outline).padding([6, 12]).on_press(Msg::SnippetConfirm(false)),
+                    button(text("Envoyer").size(12.5)).style(st::danger_soft).padding([6, 12]).on_press(Msg::SnippetConfirm(true)),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 12])
+            .style(st::notice(st::c().danger))
+            .into(),
+        )
+    }
+
+    /// Écran de gestion des commandes favorites.
+    fn view_snippets(&self) -> Element<'_, Msg> {
+        use lucarne::snippets::Scope;
+        let sel = self.snippet_form.as_ref().map(|f| f.s.id);
+        let mut list = column![].spacing(2);
+        for sn in &self.store.snippets {
+            let scope = match &sn.scope {
+                Scope::Toutes => "toutes les sessions".to_string(),
+                Scope::Groupe(g) => format!("groupe {g}"),
+                Scope::Session(id) => self.store.sessions.iter().find(|x| x.id == *id).map(|x| x.label()).unwrap_or_else(|| "session supprimée".into()),
+            };
+            let mut badges = row![text(crate::fit::end(&scope, crate::fit::Face::Ui, 11.0, 150.0)).size(11).color(st::c().faint)].spacing(6);
+            if !sn.key.is_empty() {
+                badges = badges.push(container(text(&sn.key).size(9.5).font(st::MONO).color(st::c().muted)).padding([0, 4]).style(st::key_badge));
+            }
+            if !sn.abbrev.is_empty() {
+                badges = badges.push(container(text(&sn.abbrev).size(9.5).font(st::MONO).color(st::c().accent)).padding([0, 4]).style(st::key_badge));
+            }
+            list = list.push(
+                button(
+                    column![
+                        row![
+                            icon(ic::ZAP).size(12).color(if sn.needs_confirm() { st::c().danger } else { st::c().accent }),
+                            text(crate::fit::end(&sn.label(), crate::fit::Face::Ui, 13.0, 230.0)).size(13).font(st::UI_MEDIUM).wrapping(Wrapping::None),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                        text(crate::fit::end(sn.command.lines().next().unwrap_or(""), crate::fit::Face::Mono, 11.0, 250.0)).size(11).font(st::MONO).color(st::c().muted).wrapping(Wrapping::None),
+                        badges,
+                    ]
+                    .spacing(3),
+                )
+                .style(st::segment(sel == Some(sn.id)))
+                .padding([7, 10])
+                .width(Length::Fill)
+                .on_press(Msg::OpenSnippets(Some(sn.id))),
+            );
+        }
+        if self.store.snippets.is_empty() {
+            list = list.push(
+                text("Aucune commande. Exemples : « Statut » systemctl status app, « Logs » journalctl -f -u app, « Arrêt » shutdown -h now avec l'abréviation toto.")
+                    .size(12)
+                    .color(st::c().faint),
+            );
+        }
+        let form: Element<Msg> = match &self.snippet_form {
+            Some(f) => self.snippet_form_view(f),
+            None => container(text("Choisis une commande ou crée-en une.").size(12.5).color(st::c().faint)).center(Length::Fill).into(),
+        };
+        let head = row![
+            column![
+                text("Commandes favorites").size(18).font(st::UI_SEMI),
+                text("Un clic, un raccourci clavier, ou une abréviation tapée dans le terminal (ex. toto + Entrée → shutdown).")
+                    .size(12)
+                    .color(st::c().muted),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            button(row![icon(ic::PLUS).size(13), text("Nouvelle").size(12.5)].spacing(6).align_y(Alignment::Center))
+                .style(st::primary)
+                .padding([6, 12])
+                .on_press(Msg::NewSnippet),
+            button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::Shortcut(crate::Shortcut::Escape)),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let body = row![
+            container(scrollable(list).direction(thin_scroll()).height(Length::Fill)).width(300),
+            container(Space::new()).width(1).height(Length::Fill).style(st::hairline),
+            container(scrollable(form).direction(thin_scroll()).height(Length::Fill)).width(Length::Fill),
+        ]
+        .spacing(16)
+        .height(Length::Fill);
+        container(container(column![head, body].spacing(16)).padding(24).max_width(1000).height(Length::Fill).style(st::card))
+            .center_x(Length::Fill)
+            .padding(24)
+            .height(Length::Fill)
+            .style(st::bg(st::c().bg))
+            .into()
+    }
+
+    fn snippet_form_view<'a>(&'a self, f: &'a crate::SnippetForm) -> Element<'a, Msg> {
+        use crate::SnippetEd as E;
+        use lucarne::snippets::Scope;
+        let ed = |e: E| Msg::SnippetEdit(e);
+        let label = |t: &'static str| text(t).size(11.5).font(st::UI_MEDIUM).color(st::c().muted);
+        let help = |t: &'static str| text(t).size(11).color(st::c().faint);
+        let s = &f.s;
+
+        let key_btn_label = if f.capturing {
+            "Appuie sur la touche… (Échap pour annuler)".to_string()
+        } else if s.key.is_empty() {
+            "Choisir une touche".to_string()
+        } else {
+            s.key.clone()
+        };
+        let mut key_row = row![
+            button(row![icon(ic::KEYBOARD).size(13), text(key_btn_label).size(12.5)].spacing(8).align_y(Alignment::Center))
+                .style(if f.capturing { st::primary } else { st::outline })
+                .padding([7, 12])
+                .on_press(ed(E::Capture)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if !s.key.is_empty() && !f.capturing {
+            key_row = key_row.push(hint(button(icon(ic::X).size(13)).style(st::ghost).padding(6).on_press(ed(E::ClearKey)), "Retirer le raccourci"));
+        }
+
+        // Portée.
+        let groups = self.store.groups();
+        let sessions: Vec<SessionChoice> = self.store.sessions.iter().map(|x| SessionChoice { id: x.id, label: x.label() }).collect();
+        let active_session = self.active.and_then(|a| self.tabs.get(a)).map(|t| t.session.clone());
+        let first_group = active_session.as_ref().map(|x| x.group.trim().to_string()).filter(|g| !g.is_empty()).or(groups.first().cloned());
+        let first_session = active_session.as_ref().map(|x| x.id).or(sessions.first().map(|x| x.id));
+        let seg = |on: bool, t: &'static str, msg: Option<Msg>| button(text(t).size(12)).style(st::segment(on)).padding([5, 10]).on_press_maybe(msg);
+        let mut scope = column![
+            container(
+                row![
+                    seg(s.scope == Scope::Toutes, "Toutes les sessions", Some(ed(E::Scope(Scope::Toutes)))),
+                    seg(matches!(s.scope, Scope::Groupe(_)), "Un groupe", first_group.clone().map(|g| ed(E::Scope(Scope::Groupe(g))))),
+                    seg(matches!(s.scope, Scope::Session(_)), "Une session", first_session.map(|id| ed(E::Scope(Scope::Session(id))))),
+                ]
+                .spacing(2)
+            )
+            .padding(2)
+            .style(st::segment_box),
+        ]
+        .spacing(6);
+        match &s.scope {
+            Scope::Groupe(g) => {
+                scope = scope.push(
+                    iced::widget::pick_list(groups.clone(), Some(g.clone()), move |g| Msg::SnippetEdit(E::Scope(Scope::Groupe(g)))).text_size(12.5).padding([6, 10]),
+                )
+            }
+            Scope::Session(id) => {
+                let cur = sessions.iter().find(|x| x.id == *id).cloned();
+                scope = scope.push(
+                    iced::widget::pick_list(sessions.clone(), cur, |c: SessionChoice| Msg::SnippetEdit(E::Scope(Scope::Session(c.id)))).text_size(12.5).padding([6, 10]),
+                )
+            }
+            Scope::Toutes => {}
+        }
+
+        let cmd_text = f.content.text();
+        let dangerous = lucarne::snippets::looks_dangerous(&cmd_text);
+        let mut opts = column![
+            check_row(s.enter, "Appuyer sur Entrée après la commande", ed(E::Enter(!s.enter))),
+            check_row(s.confirm || dangerous, "Demander confirmation avant d'envoyer", ed(E::Confirm(!s.confirm))),
+        ]
+        .spacing(6);
+        if dangerous {
+            opts = opts.push(text("Confirmation toujours demandée : cette commande arrête, efface ou reflashe la cible.").size(11).color(st::c().danger));
+        }
+
+        let saved = self.store.snippets.iter().any(|x| x.id == s.id);
+        let can_run = saved && self.active.and_then(|a| self.tabs.get(a)).is_some_and(|t| t.term.is_some());
+        let mut buttons = row![].spacing(8).align_y(Alignment::Center);
+        if saved {
+            buttons = buttons.push(
+                button(text(if f.confirm_delete { "Confirmer la suppression" } else { "Supprimer" }).size(12.5))
+                    .style(if f.confirm_delete { st::danger_soft } else { st::ghost })
+                    .padding([7, 12])
+                    .on_press(ed(E::Delete)),
+            );
+        }
+        buttons = buttons.push(Space::new().width(Length::Fill));
+        if saved {
+            buttons = buttons.push(hint(
+                button(row![icon(ic::PLAY).size(12), text("Envoyer maintenant").size(12.5)].spacing(6).align_y(Alignment::Center))
+                    .style(st::outline)
+                    .padding([7, 12])
+                    .on_press_maybe(can_run.then_some(Msg::RunSnippet(s.id))),
+                "Vers le terminal de l'onglet actif",
+            ));
+        }
+        buttons = buttons.push(button(text("Enregistrer").size(12.5)).style(st::primary).padding([7, 16]).on_press(ed(E::Save)));
+
+        let mut col = column![
+            column![label("Nom"), text_input("ex. Arrêt de la cible", &s.name).id(crate::snippet_name_id()).on_input(|v| Msg::SnippetEdit(E::Name(v))).size(13).padding([8, 10]).style(st::input)].spacing(5),
+            column![
+                label("Commande"),
+                iced::widget::text_editor(&f.content)
+                    .on_action(|a| Msg::SnippetEdit(E::Command(a)))
+                    .font(st::MONO)
+                    .size(12.5)
+                    .height(96)
+                    .padding(8)
+                    .placeholder("ex. shutdown -h now"),
+                help("Plusieurs lignes = plusieurs commandes, envoyées à la suite."),
+            ]
+            .spacing(5),
+            row![
+                column![
+                    label("Abréviation"),
+                    text_input("ex. toto", &s.abbrev).on_input(|v| Msg::SnippetEdit(E::Abbrev(v))).font(st::MONO).size(13).padding([8, 10]).style(st::input),
+                    help("Tapée seule sur la ligne puis Entrée : remplacée par la commande. Pas dans vi, nano, top…"),
+                ]
+                .spacing(5)
+                .width(Length::Fill),
+                column![label("Raccourci clavier"), key_row, help("F1 à F12 (avec Ctrl/Alt/Maj si tu veux), Alt+lettre ou Ctrl+Maj+lettre.")]
+                    .spacing(5)
+                    .width(Length::Fill),
+            ]
+            .spacing(16),
+            column![label("Pour"), scope].spacing(5),
+            opts,
+        ]
+        .spacing(16)
+        .padding(Padding { right: 12.0, ..Padding::ZERO });
+        if let Some(e) = &f.error {
+            col = col.push(text(e).size(12).color(st::c().danger));
+        }
+        col.push(buttons).into()
+    }
+
     fn view_history(&self) -> Element<'_, Msg> {
         let q = &self.history_query;
+        // Colonnes fixes : date, icône, cible, taille, MD5, espaces et marges.
+        let sidebar = if self.store.layout.compact { 64.0 } else { self.store.layout.sidebar_width };
+        let card_w = (self.window_size.width - sidebar - 48.0).min(1100.0) - 48.0;
+        let path_room = (card_w - (128.0 + 13.0 + 170.0 + 70.0 + 96.0 + 5.0 * 12.0 + 20.0 + 12.0)).max(120.0);
         let mut rows = column![].spacing(1);
         let mut shown = 0;
         for it in self.history.iter().filter(|i| i.matches(q)).take(300) {
@@ -508,13 +813,13 @@ impl App {
                         text(fmt_full_date(it.when)).size(11.5).font(st::MONO).color(st::c().faint).width(128),
                         icon(if it.ok { ico } else { ic::ALERT }).size(13).color(if it.ok { col } else { st::c().danger }),
                         column![
-                            text(&it.name).size(12.5).wrapping(Wrapping::None),
-                            text(&it.remote_path).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::None),
+                            text(crate::fit::file_name(&it.name, crate::fit::Face::Ui, 12.5, path_room)).size(12.5).wrapping(Wrapping::None),
+                            text(crate::fit::middle(&it.remote_path, crate::fit::Face::Mono, 11.0, path_room, 24)).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::None),
                         ]
                         .spacing(1)
                         .width(Length::Fill)
                         .clip(true),
-                        text(&it.session).size(12).color(st::c().muted).width(170).wrapping(Wrapping::None),
+                        text(crate::fit::end(&it.session, crate::fit::Face::Ui, 12.0, 168.0)).size(12).color(st::c().muted).width(170).wrapping(Wrapping::None),
                         text(remote::human_size(it.size)).size(11).font(st::MONO).color(st::c().faint).width(70),
                         container(md5).width(96),
                     ]
@@ -655,7 +960,13 @@ fn empty_state<'a>() -> Element<'a, Msg> {
 // ---------------------------------------------------------------------------
 // Terminal
 
-fn view_terminal(tab: &Tab, mon_open: bool, mon_on: bool) -> Element<'_, Msg> {
+fn view_terminal<'a>(
+    tab: &'a Tab,
+    mon_open: bool,
+    mon_on: bool,
+    snippet_bar: Element<'a, Msg>,
+    confirm: Option<Element<'a, Msg>>,
+) -> Element<'a, Msg> {
     // Bandeau d'état (coupure, reconnexion, fin de session).
     let banner: Option<Element<Msg>> = match &tab.files.conn {
         Conn::Lost { attempts, last_error, .. } => Some(
@@ -776,15 +1087,22 @@ fn view_terminal(tab: &Tab, mon_open: bool, mon_on: bool) -> Element<'_, Msg> {
     .spacing(4)
     .align_y(Alignment::Center);
 
-    let mut col = column![toolbar].spacing(8).height(Length::Fill);
+    // Hauteurs fixes : si le terminal change de taille, le shell (BusyBox
+    // surtout) redessine son invite sur une nouvelle ligne.
+    let mut col = column![toolbar, container(snippet_bar).height(26).clip(true)].spacing(8).height(Length::Fill);
     if let Some(b) = banner {
         col = col.push(b);
     }
     // Vue détaillée des performances à la place du terminal (qui continue de tourner).
     let ready = matches!(tab.files.conn, Conn::Ready(_));
-    col = col.push(if mon_open && mon_on && ready { mon_detail(&tab.mon) } else { body });
+    let main: Element<Msg> = if mon_open && mon_on && ready { mon_detail(&tab.mon) } else { body };
+    // La confirmation se pose par-dessus le terminal, sans le redimensionner.
+    col = col.push(match confirm {
+        Some(c) => stack![main, container(c).width(Length::Fill).style(st::bg(st::c().surface))].height(Length::Fill).into(),
+        None => main,
+    });
     if mon_on && ready {
-        col = col.push(mon_bar(&tab.mon, mon_open));
+        col = col.push(container(mon_bar(&tab.mon, mon_open)).height(28).clip(true));
     }
 
     container(col)
@@ -1416,19 +1734,28 @@ fn file_list<'a>(
         .width(width)
         .on_press(Msg::SortBy(pane, key))
     };
-    let mut header = row![head("NOM", SortKey::Name, Length::Fill), head("TAILLE", SortKey::Size, Length::Shrink)].spacing(4);
+    let mut header = row![head("NOM", SortKey::Name, Length::Fill), head("TAILLE", SortKey::Size, Length::Fixed(SIZE_COL + 8.0))].spacing(4);
     if show_date {
         header = header.push(head("MODIFIÉ", SortKey::Date, Length::Fixed(92.0)));
     }
-    let mut rows = column![].spacing(1);
-    for e in entries {
-        rows = rows.push(entry_row(pane, e, selected.contains(&e.name), hovered == Some(e.name.as_str()), show_date));
-    }
-    if entries.is_empty() {
-        rows = rows.push(container(text(empty).size(12).color(st::c().faint)).padding([16, 8]));
-    }
-    column![container(header).padding(Padding { left: 26.0, right: 6.0, top: 0.0, bottom: 2.0 }), scrollable(rows).direction(thin_scroll()).height(Length::Fill)].into()
+    // La largeur réelle de la liste décide où couper les noms trop longs.
+    let body = iced::widget::responsive(move |size| {
+        let fixed = 16.0 + 14.0 + 10.0 + 10.0 + SIZE_COL + if show_date { 10.0 + DATE_COL } else { 0.0 } + 4.0;
+        let name_max = (size.width - fixed).max(40.0);
+        let mut rows = column![].spacing(1);
+        for e in entries {
+            rows = rows.push(entry_row(pane, e, selected.contains(&e.name), hovered == Some(e.name.as_str()), show_date, name_max));
+        }
+        if entries.is_empty() {
+            rows = rows.push(container(text(empty).size(12).color(st::c().faint)).padding([16, 8]));
+        }
+        scrollable(rows).direction(thin_scroll()).height(Length::Fill).into()
+    });
+    column![container(header).padding(Padding { left: 26.0, right: 6.0, top: 0.0, bottom: 2.0 }), body].into()
 }
+
+const SIZE_COL: f32 = 50.0;
+const DATE_COL: f32 = 92.0;
 
 fn menu_item<'a>(ico: char, label: String, keys: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
     button(
@@ -1497,16 +1824,15 @@ fn local_menu(f: &Files, connected: bool) -> Element<'_, Msg> {
 }
 
 /// Une ligne de fichier, côté cible ou côté PC.
-fn entry_row<'a>(pane: Pane, e: &'a Entry, selected: bool, hovered: bool, show_date: bool) -> Element<'a, Msg> {
+fn entry_row<'a>(pane: Pane, e: &'a Entry, selected: bool, hovered: bool, show_date: bool, name_max: f32) -> Element<'a, Msg> {
     let (ico, ico_color) = st::file_icon(e);
     let name_color = if !selected && e.name.starts_with('.') { st::c().muted } else { st::c().text };
+    let name_max = if e.is_link { name_max - 22.0 } else { name_max };
+    let shown = crate::fit::file_name(&e.name, crate::fit::Face::Ui, 13.0, name_max);
+    let cut = shown != e.name;
 
-    let mut line = row![
-        icon(ico).size(14).color(ico_color),
-        text(&e.name).size(13).color(name_color).wrapping(Wrapping::None).width(Length::Fill),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+    let name: Element<Msg> = container(text(shown).size(13).color(name_color).wrapping(Wrapping::None)).width(Length::Fill).clip(true).into();
+    let mut line = row![icon(ico).size(14).color(ico_color), name].spacing(10).align_y(Alignment::Center);
     if e.is_link {
         line = line.push(icon(ic::LINK).size(12).color(st::c().faint));
     }
@@ -1514,7 +1840,9 @@ fn entry_row<'a>(pane: Pane, e: &'a Entry, selected: bool, hovered: bool, show_d
         text(if e.is_dir { String::new() } else { remote::human_size(e.size) })
             .size(11)
             .font(st::MONO)
-            .color(st::c().faint),
+            .color(st::c().faint)
+            .width(SIZE_COL)
+            .align_x(iced::alignment::Horizontal::Right),
     );
     if show_date {
         line = line.push(
@@ -1522,15 +1850,17 @@ fn entry_row<'a>(pane: Pane, e: &'a Entry, selected: bool, hovered: bool, show_d
                 .size(11)
                 .font(st::MONO)
                 .color(st::c().faint)
-                .width(92),
+                .width(DATE_COL),
         );
     }
+    // Nom complet au survol quand il a été coupé.
+    let line: Element<Msg> = if cut { hint(line, &e.name).into() } else { line.into() };
 
     let (open, hover_in, hover_out) = match pane {
         Pane::Remote => (Msg::Open(e.name.clone()), Msg::HoverFile(Some(e.name.clone())), Msg::HoverFile(None)),
         Pane::Local => (Msg::LocalOpen(e.name.clone()), Msg::LocalHover(Some(e.name.clone())), Msg::LocalHover(None)),
     };
-    mouse_area(container(line).padding([5, 8]).width(Length::Fill).style(st::file_row(selected, hovered)))
+    mouse_area(container(line).padding([5, 8]).width(Length::Fill).clip(true).style(st::file_row(selected, hovered)))
         .on_press(Msg::RowPress(pane, e.name.clone()))
         .on_right_press(Msg::FileMenuOpen(pane, e.name.clone()))
         .on_double_click(open)
@@ -1921,6 +2251,8 @@ fn view_about<'a>() -> Element<'a, Msg> {
         ("Ctrl+clic  /  Maj+clic", "Sélection multiple / plage"),
         ("Ctrl + / Ctrl − / Ctrl 0", "Taille de l'interface"),
         ("Échap", "Fermer un menu, une boîte ou une fiche"),
+        ("Tab / Maj+Tab", "Champ suivant / précédent"),
+        ("Les vôtres", "Commandes favorites : ⚡ en bas à gauche"),
     ];
     let mut list = column![].spacing(6);
     for (k, v) in keys {
@@ -2170,7 +2502,7 @@ fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
         disks = disks.push(
             column![
                 row![
-                    cell(text(&d.mount).size(11.5).font(st::MONO), Length::Fill),
+                    cell(text(crate::fit::middle(&d.mount, crate::fit::Face::Mono, 11.5, 190.0, 12)).size(11.5).font(st::MONO), Length::Fill),
                     text(format!("{:.0} %", p)).size(11.5).font(st::MONO).color(level_color(p)),
                 ]
                 .spacing(8),
@@ -2262,4 +2594,36 @@ fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
 #[cfg(test)]
 pub(crate) fn tab_label_for_tests(tabs: &[Tab], i: usize) -> String {
     tab_label(tabs, i)
+}
+
+/// Session proposée dans la liste « Une session ».
+#[derive(Debug, Clone, PartialEq)]
+struct SessionChoice {
+    id: u64,
+    label: String,
+}
+
+impl std::fmt::Display for SessionChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Case à cocher dans le style de l'appli.
+fn check_row<'a>(on: bool, label: &'a str, msg: Msg) -> Element<'a, Msg> {
+    button(
+        row![
+            container(icon(if on { ic::CHECK } else { ' ' }).size(11).color(st::c().on_accent))
+                .center_x(16)
+                .center_y(16)
+                .style(st::bg(if on { st::c().accent } else { st::c().border_strong })),
+            text(label).size(12.5),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .style(st::ghost)
+    .padding([3, 2])
+    .on_press(msg)
+    .into()
 }

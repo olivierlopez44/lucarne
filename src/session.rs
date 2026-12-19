@@ -227,6 +227,9 @@ pub struct Store {
     pub layout: Layout,
     #[serde(default)]
     pub sessions: Vec<Session>,
+    /// Commandes favorites (voir `snippets`).
+    #[serde(default)]
+    pub snippets: Vec<crate::snippets::Snippet>,
 }
 
 /// Copie la config de l'ancien nom (TermCible) si la nouvelle n'existe pas
@@ -247,6 +250,10 @@ pub fn migrate_from(old_dir: &std::path::Path, new_dir: &std::path::Path) -> std
 }
 
 impl Store {
+    pub fn next_snippet_id(&self) -> u64 {
+        self.snippets.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
     /// Fichier des sessions. `LUCARNE_CONFIG_DIR` permet de le déplacer
     /// (tests, ou version portable sur une clé USB).
     pub fn path() -> Option<PathBuf> {

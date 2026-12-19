@@ -7,8 +7,10 @@
 //! - un canal shell avec PTY pour le terminal (widget iced_term) ;
 //! - des canaux « exec » invisibles pour l'explorateur de fichiers.
 
+mod fit;
 mod style;
 
+use iced::keyboard::Modifiers;
 use lucarne::{history, local, log as tlog, remote, session};
 
 use iced::{Event, Point, Size, Subscription, Task, event, window};
@@ -72,6 +74,11 @@ struct App {
     cursor: Point,
     /// Vue détaillée des performances (à la place du terminal).
     mon_open: bool,
+    /// Écran « Commandes favorites ».
+    snippets_open: bool,
+    snippet_form: Option<SnippetForm>,
+    /// Commande en attente de confirmation : (id, caractères tapés à effacer).
+    snippet_confirm: Option<(u64, usize)>,
     cursor_remote: Point,
     cursor_local: Point,
     /// Dernier panneau cliqué (cible des raccourcis F2, Suppr, Ctrl+A).
@@ -102,6 +109,91 @@ struct KeyAssist {
     password: String,
     busy: bool,
     result: Option<Result<String, String>>,
+}
+
+/// Fiche d'une commande favorite en cours de modification.
+struct SnippetForm {
+    s: lucarne::snippets::Snippet,
+    content: iced::widget::text_editor::Content,
+    error: Option<String>,
+    /// « Appuie sur la touche voulue… »
+    capturing: bool,
+    confirm_delete: bool,
+}
+
+impl SnippetForm {
+    fn new(s: lucarne::snippets::Snippet) -> Self {
+        let content = iced::widget::text_editor::Content::with_text(&s.command);
+        Self { s, content, error: None, capturing: false, confirm_delete: false }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum SnippetEd {
+    Name(String),
+    Command(iced::widget::text_editor::Action),
+    Abbrev(String),
+    Capture,
+    ClearKey,
+    Scope(lucarne::snippets::Scope),
+    Enter(bool),
+    Confirm(bool),
+    Save,
+    Delete,
+}
+
+const F_KEYS: [iced::keyboard::key::Named; 12] = {
+    use iced::keyboard::key::Named::*;
+    [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12]
+};
+
+fn snippet_name_id() -> iced::widget::Id {
+    iced::widget::Id::new("snippet-name")
+}
+
+/// Raccourci tel que le décrit une commande favorite, à partir d'une touche.
+fn key_spec(key: &iced::keyboard::Key, m: Modifiers) -> Option<lucarne::snippets::KeySpec> {
+    use iced::keyboard::Key;
+    use lucarne::snippets::{KeyName, KeySpec};
+    let k = match key {
+        Key::Named(n) => KeyName::F(F_KEYS.iter().position(|x| x == n)? as u8 + 1),
+        Key::Character(c) => {
+            let mut it = c.chars();
+            match (it.next(), it.next()) {
+                (Some(ch), None) if ch.is_ascii_alphanumeric() => KeyName::Char(ch.to_ascii_lowercase()),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(KeySpec { key: k, ctrl: m.control(), alt: m.alt(), shift: m.shift() })
+}
+
+/// Touches que le terminal doit laisser à l'appli pour cette session.
+fn pass_keys(all: &[lucarne::snippets::Snippet], s: &Session) -> Vec<(iced_term::bindings::InputKind, Modifiers)> {
+    use iced_term::bindings::InputKind;
+    use lucarne::snippets::{KeyName, KeySpec};
+    lucarne::snippets::for_session(all, s)
+        .into_iter()
+        .filter_map(|x| KeySpec::parse(&x.key).ok())
+        .map(|k| {
+            let mut m = Modifiers::empty();
+            if k.ctrl {
+                m |= Modifiers::CTRL;
+            }
+            if k.alt {
+                m |= Modifiers::ALT;
+            }
+            if k.shift {
+                m |= Modifiers::SHIFT;
+            }
+            let kind = match k.key {
+                KeyName::F(n) => InputKind::KeyCode(F_KEYS[n as usize - 1]),
+                KeyName::Char(c) => InputKind::Char(c.to_string()),
+            };
+            (kind, m)
+        })
+        .collect()
 }
 
 /// Raccourcis clavier.
@@ -234,6 +326,8 @@ struct Tab {
     log_path: Option<PathBuf>,
     /// Suivi des performances de la cible.
     mon: lucarne::monitor::Monitor,
+    /// Ligne tapée dans le terminal (abréviations).
+    line: lucarne::snippets::LineTracker,
 }
 
 /// Action d'écriture à rejouer après un refus (via sudo).
@@ -483,6 +577,13 @@ enum Msg {
     Transfer(u64, Transfer),
     RowPress(Pane, String),
     PressMove(Point),
+    /// Toute touche pressée (raccourcis des commandes, puis raccourcis de l'appli).
+    Key(iced::keyboard::Key, Modifiers, bool),
+    OpenSnippets(Option<u64>),
+    NewSnippet,
+    SnippetEdit(SnippetEd),
+    RunSnippet(u64),
+    SnippetConfirm(bool),
     /// Relevé périodique des performances (onglet actif).
     MonTick,
     MonSample(u64, Result<String, String>),
@@ -631,6 +732,9 @@ impl App {
                 file_menu: None,
                 cursor: Point::ORIGIN,
                 mon_open: false,
+                snippets_open: false,
+                snippet_form: None,
+                snippet_confirm: None,
                 cursor_remote: Point::ORIGIN,
                 cursor_local: Point::ORIGIN,
                 last_pane: Pane::Remote,
@@ -727,6 +831,48 @@ impl App {
         task
     }
 
+    /// Recalcule, pour chaque terminal, les touches réservées aux commandes.
+    fn refresh_pass_keys(&mut self) {
+        for t in self.tabs.iter_mut() {
+            let keys = pass_keys(&self.store.snippets, &t.session);
+            if let Some(term) = t.term.as_mut() {
+                term.handle(iced_term::Command::SetPassKeys(keys));
+            }
+        }
+    }
+
+    /// Envoie une commande favorite au terminal actif (et, en diffusion, aux
+    /// onglets cochés), après avoir effacé `erase` caractères déjà tapés.
+    fn send_snippet(&mut self, id: u64, erase: usize) -> Task<Msg> {
+        let Some(sn) = self.store.snippets.iter().find(|x| x.id == id).cloned() else { return Task::none() };
+        let Some(a) = self.active else { return Task::none() };
+        let mut bytes = vec![0x7f; erase];
+        bytes.extend(sn.payload());
+        let mut targets = vec![a];
+        if self.broadcast && self.tabs[a].broadcast_on {
+            for (i, t) in self.tabs.iter().enumerate() {
+                if i != a && t.broadcast_on && matches!(t.files.conn, Conn::Ready(_)) {
+                    targets.push(i);
+                }
+            }
+        }
+        let mut sent = 0;
+        for i in targets {
+            let t = &mut self.tabs[i];
+            if let Some(term) = t.term.as_mut() {
+                term.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Write(bytes.clone())));
+                t.line.reset();
+                sent += 1;
+            }
+        }
+        if sent == 0 {
+            self.notify("Erreur : pas de terminal ouvert pour envoyer la commande".into());
+        } else if sent > 1 {
+            self.notify(format!("« {} » envoyé à {sent} cibles", sn.label()));
+        }
+        Task::none()
+    }
+
     /// Ajoute une notification (sans doublon immédiat).
     fn notify(&mut self, text: String) {
         if self.toasts.last().is_some_and(|x| x.text == text && x.at.elapsed() < Duration::from_secs(1)) {
@@ -742,6 +888,8 @@ impl App {
 
     /// Ferme les écrans plein panneau (fiche, préférences, historique, à propos).
     fn close_screens(&mut self) {
+        self.snippets_open = false;
+        self.snippet_form = None;
         self.editor = None;
         self.prefs_open = false;
         self.history_open = false;
@@ -904,6 +1052,7 @@ impl App {
                     log: Arc::new(Mutex::new(None)),
                     log_path: None,
                     mon: Default::default(),
+                    line: Default::default(),
                     files: Files {
                         path_input: session.initial_remote_dir(),
                         local_dir: session.initial_local_dir(),
@@ -942,6 +1091,30 @@ impl App {
                 }
             }
             Msg::Terminal(iced_term::Event::BackendCall(term_id, cmd)) => {
+                // Abréviations : « toto » + Entrée → la commande favorite.
+                if let iced_term::BackendCommand::Write(bytes) = &cmd {
+                    if let Some(i) = self.tab_of_term(term_id) {
+                        let tab = &mut self.tabs[i];
+                        let alt = tab.term.as_ref().is_some_and(|t| t.is_alt_screen());
+                        if bytes.as_slice() == b"\r" && !alt {
+                            let hit = tab
+                                .line
+                                .line()
+                                .and_then(|l| lucarne::snippets::find_abbrev(&self.store.snippets, &tab.session, l).map(|s| (s.id, l.chars().count(), s.needs_confirm())));
+                            if let Some((id, erase, confirm)) = hit {
+                                tab.line.reset();
+                                if Some(i) == self.active {
+                                    if confirm {
+                                        self.snippet_confirm = Some((id, erase));
+                                        return Task::none();
+                                    }
+                                    return self.send_snippet(id, erase);
+                                }
+                            }
+                        }
+                        self.tabs[i].line.feed(bytes);
+                    }
+                }
                 // Saisie diffusée : les frappes du terminal actif partent aussi vers les autres onglets cochés.
                 if self.broadcast {
                     if let iced_term::BackendCommand::Write(bytes) = &cmd {
@@ -1003,7 +1176,9 @@ impl App {
                         }
                         let auto = self.store.prefs.log_auto && tab.log_path.is_none();
                         let font = self.store.prefs.term_font;
-                        let term = iced_term::Terminal::new_remote(term_id, term_settings(font), input, rx);
+                        let mut term = iced_term::Terminal::new_remote(term_id, term_settings(font), input, rx);
+                        term.handle(iced_term::Command::SetPassKeys(pass_keys(&self.store.snippets, &tab.session)));
+                        tab.line.reset();
                         let focus = iced_term::TerminalView::focus(term.widget_id().clone());
                         tab.term = Some(term);
                         tab.shell_ended = false;
@@ -1064,6 +1239,135 @@ impl App {
                 }
             }
             Msg::TermPasteText(_, None) => {}
+            Msg::Key(key, mods, captured) => {
+                // 1. Fiche d'une commande : on enregistre la touche pressée.
+                if let Some(f) = self.snippet_form.as_mut().filter(|f| f.capturing) {
+                    use iced::keyboard::{Key, key::Named};
+                    if matches!(key, Key::Named(Named::Escape)) {
+                        f.capturing = false;
+                        return Task::none();
+                    }
+                    if let Some(k) = key_spec(&key, mods) {
+                        match lucarne::snippets::KeySpec::parse(&k.to_string()) {
+                            Ok(k) => {
+                                f.s.key = k.to_string();
+                                f.error = None;
+                                f.capturing = false;
+                            }
+                            Err(e) => f.error = Some(e),
+                        }
+                    }
+                    return Task::none();
+                }
+                // 2. Raccourci d'une commande favorite de la session affichée.
+                if !self.snippets_open && self.editor.is_none() {
+                    if let (Some(k), Some(t)) = (key_spec(&key, mods), self.active.and_then(|a| self.tabs.get(a))) {
+                        let hit = lucarne::snippets::for_session(&self.store.snippets, &t.session)
+                            .into_iter()
+                            .find(|x| lucarne::snippets::KeySpec::parse(&x.key).ok() == Some(k))
+                            .map(|x| x.id);
+                        if let Some(id) = hit {
+                            return self.update(Msg::RunSnippet(id));
+                        }
+                    }
+                }
+                // 3. Raccourcis de l'appli.
+                if let Some(sc) = shortcut(&key, mods, captured) {
+                    return self.on_shortcut(sc);
+                }
+            }
+            Msg::OpenSnippets(edit) => {
+                self.close_screens();
+                self.snippets_open = true;
+                let pick = edit.and_then(|id| self.store.snippets.iter().find(|x| x.id == id)).or(self.store.snippets.first()).cloned();
+                self.snippet_form = pick.map(SnippetForm::new);
+            }
+            Msg::NewSnippet => {
+                // Pour toutes les sessions par défaut ; modifiable dans la fiche.
+                let scope = lucarne::snippets::Scope::Toutes;
+                if !self.snippets_open {
+                    self.close_screens();
+                    self.snippets_open = true;
+                }
+                let s = lucarne::snippets::Snippet { id: self.store.next_snippet_id(), scope, ..Default::default() };
+                self.snippet_form = Some(SnippetForm::new(s));
+                return iced::widget::operation::focus(snippet_name_id());
+            }
+            Msg::SnippetEdit(ed) => {
+                let Some(f) = self.snippet_form.as_mut() else { return Task::none() };
+                if !matches!(ed, SnippetEd::Delete) {
+                    f.confirm_delete = false;
+                }
+                match ed {
+                    SnippetEd::Name(v) => f.s.name = v,
+                    SnippetEd::Command(a) => f.content.perform(a),
+                    SnippetEd::Abbrev(v) => f.s.abbrev = v.trim().to_string(),
+                    SnippetEd::Capture => {
+                        f.capturing = !f.capturing;
+                        f.error = None;
+                    }
+                    SnippetEd::ClearKey => {
+                        f.s.key.clear();
+                        f.capturing = false;
+                    }
+                    SnippetEd::Scope(sc) => f.s.scope = sc,
+                    SnippetEd::Enter(v) => f.s.enter = v,
+                    SnippetEd::Confirm(v) => f.s.confirm = v,
+                    SnippetEd::Save => {
+                        let mut s = f.s.clone();
+                        s.command = f.content.text().trim_end_matches('\n').to_string();
+                        if let Ok(k) = lucarne::snippets::KeySpec::parse(&s.key) {
+                            s.key = k.to_string();
+                        }
+                        match s.validate(&self.store.snippets) {
+                            Err(e) => f.error = Some(e),
+                            Ok(()) => {
+                                f.error = None;
+                                f.s = s.clone();
+                                match self.store.snippets.iter_mut().find(|x| x.id == s.id) {
+                                    Some(x) => *x = s.clone(),
+                                    None => self.store.snippets.push(s.clone()),
+                                }
+                                self.save_store();
+                                self.refresh_pass_keys();
+                                self.notify(format!("Commande « {} » enregistrée", s.label()));
+                            }
+                        }
+                    }
+                    SnippetEd::Delete => {
+                        if !f.confirm_delete {
+                            f.confirm_delete = true;
+                        } else {
+                            let id = f.s.id;
+                            self.store.snippets.retain(|x| x.id != id);
+                            self.save_store();
+                            self.refresh_pass_keys();
+                            self.snippet_form = self.store.snippets.first().cloned().map(SnippetForm::new);
+                        }
+                    }
+                }
+            }
+            Msg::RunSnippet(id) => {
+                let Some(sn) = self.store.snippets.iter().find(|x| x.id == id) else { return Task::none() };
+                if sn.needs_confirm() {
+                    self.snippet_confirm = Some((id, 0));
+                    return Task::none();
+                }
+                return self.send_snippet(id, 0);
+            }
+            Msg::SnippetConfirm(ok) => {
+                if let Some((id, erase)) = self.snippet_confirm.take() {
+                    if ok {
+                        return self.send_snippet(id, erase);
+                    }
+                    // Annulé : on efface l'abréviation tapée pour ne rien laisser sur la ligne.
+                    if erase > 0 {
+                        if let Some(t) = self.active_tab().and_then(|t| t.term.as_mut()) {
+                            t.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Write(vec![0x7f; erase])));
+                        }
+                    }
+                }
+            }
             Msg::MonTick => {
                 let detail = self.mon_open;
                 if !self.store.prefs.monitor {
@@ -2374,7 +2678,7 @@ impl App {
         };
         let keys = event::listen_with(|e, status, _| match e {
             Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                shortcut(&key, modifiers, status == event::Status::Captured).map(Msg::Shortcut)
+                Some(Msg::Key(key, modifiers, status == event::Status::Captured))
             }
             _ => None,
         });
@@ -3266,6 +3570,105 @@ mod tests {
         // Pas d'onglet connecté : le relevé ne lance rien.
         let _ = a.update(Msg::MonTick);
         let _ = a.update(Msg::TermScrollTo(10));
+    }
+
+
+    // ------------------------------------------------------------ commandes favorites
+
+    fn snippet(a: &mut App, name: &str, cmd: &str, abbrev: &str, key: &str) -> u64 {
+        let _ = a.update(Msg::NewSnippet);
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Name(name.into())));
+        let f = a.snippet_form.as_mut().unwrap();
+        f.content = iced::widget::text_editor::Content::with_text(cmd);
+        f.s.key = key.into();
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Abbrev(abbrev.into())));
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Save));
+        a.snippet_form.as_ref().unwrap().s.id
+    }
+
+    #[test]
+    fn creer_modifier_supprimer_une_commande() {
+        let mut a = app();
+        let id = snippet(&mut a, "Statut", "systemctl status app\n", " st ", "f9");
+        assert_eq!(a.store.snippets.len(), 1);
+        let s = &a.store.snippets[0];
+        assert_eq!((s.command.as_str(), s.abbrev.as_str(), s.key.as_str()), ("systemctl status app", "st", "F9"), "nettoyé et normalisé");
+        // Deuxième commande avec la même abréviation : refusée, rien d'enregistré.
+        snippet(&mut a, "Autre", "uptime", "st", "");
+        assert_eq!(a.store.snippets.len(), 1);
+        assert!(a.snippet_form.as_ref().unwrap().error.as_deref().unwrap().contains("déjà"));
+        // Suppression en deux clics.
+        let _ = a.update(Msg::OpenSnippets(Some(id)));
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Delete));
+        assert_eq!(a.store.snippets.len(), 1);
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Delete));
+        assert!(a.store.snippets.is_empty());
+    }
+
+    #[test]
+    fn capture_d_un_raccourci() {
+        use iced::keyboard::{Key, key::Named};
+        let mut a = app();
+        let _ = a.update(Msg::NewSnippet);
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Capture));
+        assert!(a.snippet_form.as_ref().unwrap().capturing);
+        // Lettre seule : refusée, on reste en capture.
+        let _ = a.update(Msg::Key(Key::Character("r".into()), Modifiers::empty(), true));
+        let f = a.snippet_form.as_ref().unwrap();
+        assert!(f.capturing && f.error.is_some() && f.s.key.is_empty());
+        let _ = a.update(Msg::Key(Key::Named(Named::F5), Modifiers::SHIFT, true));
+        let f = a.snippet_form.as_ref().unwrap();
+        assert!(!f.capturing && f.error.is_none());
+        assert_eq!(f.s.key, "Maj+F5");
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Capture));
+        let _ = a.update(Msg::Key(Key::Named(Named::Escape), Modifiers::empty(), false));
+        assert!(!a.snippet_form.as_ref().unwrap().capturing, "Échap annule");
+        assert_eq!(a.snippet_form.as_ref().unwrap().s.key, "Maj+F5", "sans rien changer");
+    }
+
+    #[test]
+    fn raccourci_lance_la_commande_avec_confirmation_si_dangereuse() {
+        use iced::keyboard::{Key, key::Named};
+        let mut a = app();
+        let sid = add_session(&mut a, AuthMethod::Password, "");
+        let _ = a.update(Msg::Connect(sid));
+        let id = snippet(&mut a, "Arrêt", "shutdown -h now", "toto", "F9");
+        let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+        assert!(!a.snippets_open);
+        let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
+        assert_eq!(a.snippet_confirm, Some((id, 0)), "shutdown : confirmation d'office");
+        let _ = a.update(Msg::SnippetConfirm(false));
+        assert_eq!(a.snippet_confirm, None);
+        // Commande sans danger : envoyée directement (ici pas de terminal → message d'erreur).
+        let id2 = snippet(&mut a, "Uptime", "uptime", "", "Alt+U");
+        let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+        let _ = a.update(Msg::Key(Key::Character("u".into()), Modifiers::ALT, false));
+        assert_eq!(a.snippet_confirm, None);
+        assert!(a.toasts.last().unwrap().text.contains("pas de terminal"));
+        let _ = id2;
+        // Pendant l'écran des commandes, les raccourcis ne lancent rien.
+        let _ = a.update(Msg::OpenSnippets(None));
+        let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
+        assert_eq!(a.snippet_confirm, None);
+    }
+
+    #[test]
+    fn touches_reservees_au_terminal() {
+        use iced::keyboard::key::Named;
+        use iced_term::bindings::InputKind;
+        let mut a = app();
+        let s1 = add_session(&mut a, AuthMethod::Password, "");
+        snippet(&mut a, "A", "uptime", "", "F9");
+        snippet(&mut a, "B", "df -h", "", "Ctrl+Maj+K");
+        a.snippet_form.as_mut().unwrap().s.scope = lucarne::snippets::Scope::Session(s1 + 1000);
+        let _ = a.update(Msg::SnippetEdit(SnippetEd::Save));
+        let sess = a.store.sessions[0].clone();
+        let keys = pass_keys(&a.store.snippets, &sess);
+        assert_eq!(keys, vec![(InputKind::KeyCode(Named::F9), Modifiers::empty())], "B est pour une autre session");
+        assert_eq!(
+            key_spec(&iced::keyboard::Key::Character("K".into()), Modifiers::CTRL | Modifiers::SHIFT).unwrap().to_string(),
+            "Ctrl+Maj+K"
+        );
     }
 
 }

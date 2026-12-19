@@ -25,6 +25,8 @@ pub enum Command {
     ChangeTheme(Box<ColorPalette>),
     ChangeFont(FontSettings),
     AddBindings(Vec<(Binding<InputKind>, BindingAction)>),
+    /// Remplace la liste des touches laissées à l'application. Ajout Lucarne.
+    SetPassKeys(Vec<(InputKind, iced_core::keyboard::Modifiers)>),
     ProxyToBackend(backend::Command),
 }
 
@@ -35,6 +37,9 @@ pub struct Terminal {
     pub(crate) theme: Theme,
     pub(crate) cache: Cache,
     pub(crate) bindings: BindingsLayout,
+    /// Touches laissées à l'application (raccourcis de commandes favorites).
+    /// Ajout Lucarne.
+    pub(crate) pass_keys: Vec<(InputKind, iced_core::keyboard::Modifiers)>,
     pub(crate) backend: backend::Backend,
     backend_event_rx: Arc<Mutex<Receiver<AlacrittyEvent>>>,
 }
@@ -51,6 +56,7 @@ impl Terminal {
             font,
             theme,
             bindings: BindingsLayout::default(),
+            pass_keys: Vec::new(),
             cache: Cache::default(),
             backend: backend::Backend::new(
                 id,
@@ -75,6 +81,7 @@ impl Terminal {
             font: TermFont::new(settings.font),
             theme: Theme::new(settings.theme),
             bindings: BindingsLayout::default(),
+            pass_keys: Vec::new(),
             cache: Cache::default(),
             backend: backend::Backend::new_remote(backend_event_tx, input, output),
             backend_event_rx: Arc::new(Mutex::new(backend_event_rx)),
@@ -89,6 +96,14 @@ impl Terminal {
     /// (lignes remontées, lignes d'historique) pour une barre de défilement.
     pub fn scroll_state(&self) -> (usize, usize) {
         self.backend.scroll_state()
+    }
+
+    /// Un programme plein écran (vi, nano, top, less…) est affiché.
+    pub fn is_alt_screen(&self) -> bool {
+        self.backend
+            .renderable_content()
+            .terminal_mode
+            .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
     }
 
     pub fn widget_id(&self) -> &iced::widget::Id {
@@ -116,6 +131,9 @@ impl Terminal {
             },
             Command::AddBindings(bindings) => {
                 self.bindings.add_bindings(bindings);
+            },
+            Command::SetPassKeys(keys) => {
+                self.pass_keys = keys;
             },
             Command::ProxyToBackend(cmd) => {
                 action = self.backend.handle(cmd);

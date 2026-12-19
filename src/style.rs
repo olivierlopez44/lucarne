@@ -199,6 +199,9 @@ pub mod ic {
     pub const STAR: char = '\u{e176}';
     pub const PENCIL: char = '\u{e1f9}';
     pub const CPU: char = '\u{e0a9}';
+    pub const ZAP: char = '\u{e1b4}';
+    pub const KEYBOARD: char = '\u{e284}';
+    pub const PLAY: char = '\u{e13c}';
     pub const CHEVRON_UP: char = '\u{e070}';
     pub const MEMORY: char = '\u{e445}';
     pub const HARD_DRIVE: char = '\u{e0ed}';
@@ -676,5 +679,15 @@ pub fn scrollbar_slider(_t: &Theme, status: iced::widget::slider::Status) -> ice
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
         },
+    }
+}
+
+/// Petite pastille pour un raccourci clavier (F9, Alt+R…).
+pub fn key_badge(_: &Theme) -> container::Style {
+    let p = c();
+    container::Style {
+        background: Some(p.surface.into()),
+        border: iced::Border { color: p.border_strong, width: 1.0, radius: 3.0.into() },
+        ..Default::default()
     }
 }
