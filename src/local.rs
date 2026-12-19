@@ -1,0 +1,83 @@
+//! Fichiers du PC (panneau du bas).
+
+use crate::remote::Entry;
+use std::path::PathBuf;
+
+/// Liste un dossier local : dossiers d'abord, puis ordre alphabétique.
+pub async fn list(dir: PathBuf) -> Result<(PathBuf, Vec<Entry>), String> {
+    tokio::task::spawn_blocking(move || {
+        let dir = std::fs::canonicalize(&dir).map(clean).unwrap_or(dir);
+        let mut out = vec![];
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("{} : {e}", dir.display()))? {
+            let Ok(e) = e else { continue };
+            let Ok(ft) = e.file_type() else { continue };
+            let is_link = ft.is_symlink();
+            let meta = std::fs::metadata(e.path()).ok();
+            let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+            let mtime = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64);
+            #[cfg(unix)]
+            let mode = meta.as_ref().map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777);
+            #[cfg(not(unix))]
+            let mode = None;
+            out.push(Entry {
+                name: e.file_name().to_string_lossy().to_string(),
+                is_dir,
+                is_link,
+                size: if is_dir { 0 } else { meta.map(|m| m.len()).unwrap_or(0) },
+                mode,
+                mtime,
+            });
+        }
+        crate::remote::sort_entries(&mut out, crate::remote::SortKey::Name, false);
+        Ok((dir, out))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Sous Windows, `canonicalize` renvoie `\\?\C:\…` : on retire le préfixe.
+pub fn clean(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn liste_triee_dossiers_d_abord() {
+        let d = std::env::temp_dir().join(format!("lucarne-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Zdossier")).unwrap();
+        std::fs::create_dir_all(d.join("adossier")).unwrap();
+        std::fs::write(d.join("b.bin"), vec![0u8; 2048]).unwrap();
+        std::fs::write(d.join("A.txt"), b"x").unwrap();
+        let (dir, e) = list(d.clone()).await.unwrap();
+        assert_eq!(dir, clean(std::fs::canonicalize(&d).unwrap()));
+        let names: Vec<&str> = e.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["adossier", "Zdossier", "A.txt", "b.bin"]);
+        assert_eq!(e[3].size, 2048);
+        assert!(e[0].is_dir && !e[2].is_dir);
+    }
+
+    #[tokio::test]
+    async fn dossier_absent() {
+        let err = list(PathBuf::from("/n/existe/pas")).await.unwrap_err();
+        assert!(err.contains("/n/existe/pas"), "le message cite le dossier : {err}");
+    }
+
+    #[test]
+    fn prefixe_windows_retire() {
+        assert_eq!(clean(PathBuf::from(r"\\?\C:\Users\moi")), PathBuf::from(r"C:\Users\moi"));
+        assert_eq!(clean(PathBuf::from(r"\\?\UNC\srv\partage")), PathBuf::from(r"\\?\UNC\srv\partage"), "UNC laissé tel quel");
+        assert_eq!(clean(PathBuf::from("/home/x")), PathBuf::from("/home/x"));
+    }
+}

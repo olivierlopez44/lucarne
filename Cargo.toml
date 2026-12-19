@@ -1,0 +1,26 @@
+[package]
+name = "lucarne"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+directories = "6.0.0"
+getrandom = "0.3"
+iced = { version = "0.14", features = ["tokio", "image"] }
+iced_term = "0.8"
+md-5 = "0.10"
+opener = { version = "0.9", features = ["reveal"] }
+rfd = "0.18.0"
+russh = { version = "0.66", default-features = false, features = ["flate2", "ring", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["full"] }
+toml = "1.2.3"
+
+[patch.crates-io]
+iced_term = { path = "vendor/iced_term" }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+drag = "2.2"

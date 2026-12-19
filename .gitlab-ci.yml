@@ -1,0 +1,95 @@
+# CI Lucarne : tests + exécutables Windows et Linux téléchargeables.
+#
+# Prérequis : un runner GitLab avec l'exécuteur Docker et un accès à
+# crates.io / static.rust-lang.org (ou un miroir interne, voir README).
+#
+# Les binaires sont dans « Build > Artefacts » de chaque pipeline. Sur un tag
+# (ex. v0.3.0), les artefacts sont gardés sans limite de durée.
+
+stages:
+  - test
+  - build
+
+default:
+  image: rust:1-bookworm
+  # Cache des dépendances : accélère beaucoup les pipelines suivants.
+  cache:
+    key: cargo-$CI_JOB_NAME
+    paths:
+      - .cargo/registry/index
+      - .cargo/registry/cache
+      - target/
+
+variables:
+  CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  CARGO_TERM_COLOR: always
+
+.linux-deps: &linux-deps
+  - apt-get update -qq
+  - apt-get install -y -qq --no-install-recommends
+      pkg-config libxkbcommon-dev libwayland-dev libfontconfig1-dev
+      libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+
+# Tests unitaires + tests d'intégration contre une vraie cible SSH (BusyBox,
+# sans SFTP, sudo) montée dans le conteneur même par setup_target.sh.
+test:
+  stage: test
+  before_script: *linux-deps
+  script:
+    - bash tests/support/setup_target.sh
+    - source /tmp/lucarne-target/env
+    - cargo test --locked
+    - cargo build --locked --example selftest
+  after_script:
+    # Journaux sshd de la cible de test, utiles si un test échoue.
+    - mkdir -p test-logs && cp /tmp/lucarne-target/*.log test-logs/ 2>/dev/null || true
+  artifacts:
+    when: on_failure
+    paths: [test-logs/]
+    expire_in: 7 days
+
+build:windows:
+  stage: build
+  needs: [test]
+  before_script:
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+    - rustup target add x86_64-pc-windows-gnu
+  script:
+    - cargo build --locked --release --target x86_64-pc-windows-gnu
+    - mkdir -p dist
+    - cp target/x86_64-pc-windows-gnu/release/lucarne.exe dist/
+    - cp README.md dist/
+  artifacts:
+    name: "Lucarne-windows-$CI_COMMIT_REF_SLUG"
+    paths: [dist/]
+    expire_in: 30 days
+
+build:linux:
+  stage: build
+  needs: [test]
+  before_script: *linux-deps
+  script:
+    - cargo build --locked --release
+    - mkdir -p dist
+    - cp target/release/lucarne dist/
+    - strip dist/lucarne
+  artifacts:
+    name: "Lucarne-linux-$CI_COMMIT_REF_SLUG"
+    paths: [dist/]
+    expire_in: 30 days
+
+# Sur un tag, on garde les binaires pour toujours (pour les collègues).
+.keep-on-tag: &keep-on-tag
+  rules:
+    - if: $CI_COMMIT_TAG
+  artifacts:
+    expire_in: never
+
+build:windows:release:
+  extends: build:windows
+  <<: *keep-on-tag
+  artifacts:
+    name: "Lucarne-$CI_COMMIT_TAG-windows"
+    paths: [dist/]
+    expire_in: never

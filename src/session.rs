@@ -1,0 +1,457 @@
+//! Sessions enregistrées (hôte, port, utilisateur, clé, favori).
+//! Stockées en TOML dans le dossier de configuration de l'utilisateur :
+//!   Windows : %APPDATA%\lucarne\config\sessions.toml
+//!   Linux   : ~/.config/lucarne/sessions.toml
+//! Aucun mot de passe ni phrase de passe n'est enregistré.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AuthMethod {
+    #[default]
+    Key,
+    Password,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: u64,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    #[serde(default)]
+    pub auth: AuthMethod,
+    /// Chemin de la clé privée (OpenSSH : id_ed25519, id_rsa…)
+    #[serde(default)]
+    pub key_path: String,
+    /// Dossier de la cible affiché à l'ouverture (vide = dossier personnel)
+    #[serde(default)]
+    pub start_dir: String,
+    /// Dossier du PC affiché à l'ouverture (vide = Téléchargements)
+    #[serde(default)]
+    pub local_dir: String,
+    /// Reprendre les derniers dossiers utilisés plutôt que ceux de départ.
+    #[serde(default = "yes")]
+    pub remember_dirs: bool,
+    /// Derniers dossiers utilisés (mis à jour automatiquement).
+    #[serde(default)]
+    pub last_dir: String,
+    #[serde(default)]
+    pub last_local_dir: String,
+    /// Écrire via sudo (envoi dans /tmp puis déplacement en root).
+    #[serde(default)]
+    pub use_sudo: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Groupe de rangement (ex. « Labo », « Banc 2 », « Client X »). Vide = aucun.
+    #[serde(default)]
+    pub group: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Session {
+    /// Dossier de la cible à ouvrir.
+    pub fn initial_remote_dir(&self) -> String {
+        if self.remember_dirs && !self.last_dir.is_empty() {
+            self.last_dir.clone()
+        } else {
+            self.start_dir.trim().to_string()
+        }
+    }
+
+    /// Dossier du PC à ouvrir.
+    pub fn initial_local_dir(&self) -> PathBuf {
+        let pick = if self.remember_dirs && !self.last_local_dir.is_empty() {
+            self.last_local_dir.clone()
+        } else {
+            self.local_dir.trim().to_string()
+        };
+        let p = PathBuf::from(&pick);
+        if !pick.is_empty() && p.is_dir() {
+            return p;
+        }
+        directories::UserDirs::new()
+            .and_then(|d| d.download_dir().map(|x| x.to_path_buf()).or(Some(d.home_dir().to_path_buf())))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn new(id: u64) -> Self {
+        Self {
+            id,
+            name: String::new(),
+            host: String::new(),
+            port: 22,
+            user: "root".into(),
+            auth: AuthMethod::Key,
+            key_path: String::new(),
+            start_dir: String::new(),
+            favorite: false,
+            group: String::new(),
+            local_dir: String::new(),
+            remember_dirs: true,
+            last_dir: String::new(),
+            last_local_dir: String::new(),
+            use_sudo: false,
+        }
+    }
+
+    /// Correspond à une recherche (nom, hôte, utilisateur, groupe).
+    pub fn matches(&self, q: &str) -> bool {
+        let q = q.trim().to_lowercase();
+        q.is_empty()
+            || [&self.label(), &self.host, &self.user, &self.group]
+                .iter()
+                .any(|f| f.to_lowercase().contains(&q))
+    }
+
+    pub fn label(&self) -> String {
+        if self.name.trim().is_empty() {
+            format!("{}@{}:{}", self.user, self.host, self.port)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Disposition de la fenêtre, mémorisée entre deux lancements.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Layout {
+    pub sidebar_width: f32,
+    pub files_width: f32,
+    /// Barre latérale réduite à une colonne d'icônes (favoris seulement).
+    pub compact: bool,
+    /// Panneau PC affiché sous les fichiers de la cible, et sa hauteur.
+    #[serde(default = "yes")]
+    pub show_local: bool,
+    #[serde(default = "default_local_height")]
+    pub local_height: f32,
+    /// Groupes repliés dans la barre latérale.
+    #[serde(default)]
+    pub collapsed_groups: Vec<String>,
+    /// Tri des listes de fichiers (cible / PC).
+    #[serde(default)]
+    pub remote_sort: crate::remote::SortKey,
+    #[serde(default)]
+    pub remote_desc: bool,
+    #[serde(default)]
+    pub local_sort: crate::remote::SortKey,
+    #[serde(default)]
+    pub local_desc: bool,
+}
+
+fn default_local_height() -> f32 {
+    300.0
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            sidebar_width: 268.0,
+            files_width: 400.0,
+            compact: false,
+            show_local: true,
+            local_height: default_local_height(),
+            collapsed_groups: vec![],
+            remote_sort: Default::default(),
+            remote_desc: false,
+            local_sort: Default::default(),
+            local_desc: false,
+        }
+    }
+}
+
+/// Préférences générales.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Prefs {
+    /// Éditeur de texte pour « Modifier sur le PC » (vide = programme par défaut).
+    #[serde(default)]
+    pub editor: String,
+    /// Thème clair.
+    #[serde(default)]
+    pub light: bool,
+    /// Échelle de toute l'interface (1.0 = 100 %).
+    #[serde(default = "one")]
+    pub ui_scale: f32,
+    /// Taille du texte du terminal.
+    #[serde(default = "term_font")]
+    pub term_font: f32,
+    /// Journaliser automatiquement chaque session.
+    #[serde(default)]
+    pub log_auto: bool,
+    /// Dossier des journaux (vide = Documents/Lucarne/journaux).
+    #[serde(default)]
+    pub log_dir: String,
+    /// Barre de performances de la cible sous le terminal.
+    #[serde(default = "yes")]
+    pub monitor: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+fn term_font() -> f32 {
+    13.0
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { editor: String::new(), light: false, ui_scale: 1.0, term_font: 13.0, log_auto: false, log_dir: String::new(), monitor: true }
+    }
+}
+
+impl Prefs {
+    /// Dossier où ranger les journaux de session.
+    pub fn log_folder(&self) -> PathBuf {
+        if !self.log_dir.trim().is_empty() {
+            return PathBuf::from(self.log_dir.trim());
+        }
+        directories::UserDirs::new()
+            .and_then(|d| d.document_dir().map(|p| p.to_path_buf()))
+            .or_else(|| directories::UserDirs::new().map(|d| d.home_dir().to_path_buf()))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Lucarne")
+            .join("journaux")
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Store {
+    #[serde(default)]
+    pub prefs: Prefs,
+    #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
+    pub sessions: Vec<Session>,
+}
+
+/// Copie la config de l'ancien nom (TermCible) si la nouvelle n'existe pas
+/// encore. Rien n'est supprimé. Renvoie le nombre de fichiers copiés.
+pub fn migrate_from(old_dir: &std::path::Path, new_dir: &std::path::Path) -> std::io::Result<usize> {
+    if new_dir.join("sessions.toml").exists() || !old_dir.join("sessions.toml").exists() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(new_dir)?;
+    let mut n = 0;
+    for f in ["sessions.toml", "historique.jsonl"] {
+        if old_dir.join(f).exists() {
+            std::fs::copy(old_dir.join(f), new_dir.join(f))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+impl Store {
+    /// Fichier des sessions. `LUCARNE_CONFIG_DIR` permet de le déplacer
+    /// (tests, ou version portable sur une clé USB).
+    pub fn path() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("LUCARNE_CONFIG_DIR") {
+            return Some(PathBuf::from(dir).join("sessions.toml"));
+        }
+        directories::ProjectDirs::from("", "", "lucarne").map(|d| d.config_dir().join("sessions.toml"))
+    }
+
+    pub fn load() -> Self {
+        // Ancien nom de l'appli : on reprend ses sessions et son historique.
+        if std::env::var_os("LUCARNE_CONFIG_DIR").is_none() {
+            if let (Some(old), Some(new)) = (
+                directories::ProjectDirs::from("", "", "termcible").map(|d| d.config_dir().to_path_buf()),
+                Self::path().and_then(|p| p.parent().map(|d| d.to_path_buf())),
+            ) {
+                let _ = migrate_from(&old, &new);
+            }
+        }
+        Self::path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path().ok_or("dossier de configuration introuvable")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let s = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, s).map_err(|e| e.to_string())
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
+    /// Groupes existants, triés (pour l'aide à la saisie).
+    pub fn groups(&self) -> Vec<String> {
+        let mut g: Vec<String> = self
+            .sessions
+            .iter()
+            .map(|s| s.group.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect();
+        // Tri sans casse, puis à casse égale : les doublons exacts deviennent
+        // voisins et `dedup` les retire tous.
+        g.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+        g.dedup();
+        g
+    }
+
+    /// Favoris d'abord, puis ordre alphabétique.
+    pub fn sorted(&self) -> Vec<&Session> {
+        let mut v: Vec<&Session> = self.sessions.iter().collect();
+        v.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| a.label().to_lowercase().cmp(&b.label().to_lowercase()))
+        });
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(id: u64, name: &str, fav: bool, group: &str) -> Session {
+        Session { name: name.into(), host: format!("10.0.0.{id}"), favorite: fav, group: group.into(), ..Session::new(id) }
+    }
+
+    #[test]
+    fn valeurs_par_defaut() {
+        let x = Session::new(7);
+        assert_eq!((x.port, x.user.as_str(), x.auth), (22, "root", AuthMethod::Key));
+        assert!(x.remember_dirs, "reprendre les derniers dossiers : activé par défaut");
+        assert!(!x.use_sudo);
+    }
+
+    #[test]
+    fn libelle() {
+        let mut x = Session::new(1);
+        x.host = "192.168.1.5".into();
+        x.port = 2200;
+        assert_eq!(x.label(), "root@192.168.1.5:2200", "sans nom : user@hôte:port");
+        x.name = "Carte".into();
+        assert_eq!(x.label(), "Carte");
+    }
+
+    #[test]
+    fn recherche() {
+        let mut x = s(1, "Passerelle", false, "Labo");
+        x.user = "admin".into();
+        for q in ["", "  ", "pass", "RELLE", "10.0.0.1", "adm", "labo"] {
+            assert!(x.matches(q), "{q:?} devrait correspondre");
+        }
+        assert!(!x.matches("autre"));
+    }
+
+    #[test]
+    fn tri_favoris_puis_alphabetique() {
+        let st = Store {
+            sessions: vec![s(1, "zeta", false, ""), s(2, "Beta", true, ""), s(3, "alpha", false, ""), s(4, "Alpha fav", true, "")],
+            ..Default::default()
+        };
+        let order: Vec<&str> = st.sorted().iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(order, ["Alpha fav", "Beta", "alpha", "zeta"]);
+        assert_eq!(st.next_id(), 5);
+        assert_eq!(Store::default().next_id(), 1);
+    }
+
+    #[test]
+    fn groupes_uniques_et_tries() {
+        let st = Store {
+            sessions: vec![s(1, "a", false, "Labo"), s(2, "b", false, " labo "), s(3, "c", false, "Banc"), s(4, "d", false, ""), s(5, "e", false, "Labo")],
+            ..Default::default()
+        };
+        assert_eq!(st.groups(), ["Banc", "Labo", "labo"]);
+    }
+
+    #[test]
+    fn dossiers_de_depart() {
+        let tmp = std::env::temp_dir();
+        let mut x = Session::new(1);
+        x.start_dir = " /opt/app ".into();
+        x.local_dir = tmp.display().to_string();
+        assert_eq!(x.initial_remote_dir(), "/opt/app");
+        assert_eq!(x.initial_local_dir(), tmp);
+
+        x.last_dir = "/var/log".into();
+        x.last_local_dir = "/n/existe/pas".into();
+        assert_eq!(x.initial_remote_dir(), "/var/log", "on reprend le dernier dossier");
+        assert_ne!(x.initial_local_dir(), PathBuf::from("/n/existe/pas"), "dossier PC disparu : repli");
+
+        x.remember_dirs = false;
+        assert_eq!(x.initial_remote_dir(), "/opt/app", "option décochée : dossier de la fiche");
+    }
+
+    #[test]
+    fn aller_retour_toml() {
+        let mut st = Store::default();
+        let mut x = s(3, "Carte", true, "Banc");
+        x.auth = AuthMethod::Password;
+        x.use_sudo = true;
+        st.sessions.push(x.clone());
+        st.prefs.editor = "code".into();
+        st.layout.collapsed_groups = vec!["Labo".into()];
+        let txt = toml::to_string_pretty(&st).unwrap();
+        let back: Store = toml::from_str(&txt).unwrap();
+        assert_eq!(back.sessions, vec![x]);
+        assert_eq!(back.prefs.editor, "code");
+        assert_eq!(back.layout.collapsed_groups, ["Labo"]);
+    }
+
+    #[test]
+    fn ancien_fichier_toujours_lisible() {
+        // Format de la toute première version : les champs ajoutés depuis
+        // doivent prendre leur valeur par défaut.
+        let old = r#"
+            [[sessions]]
+            id = 1
+            name = "Carte"
+            host = "192.168.1.50"
+            port = 22
+            user = "root"
+            auth = "Key"
+            key_path = "C:\\Users\\moi\\.ssh\\id_ed25519"
+        "#;
+        let st: Store = toml::from_str(old).unwrap();
+        let x = &st.sessions[0];
+        assert!(x.remember_dirs && !x.use_sudo && !x.favorite && x.group.is_empty());
+        assert!(st.layout.show_local);
+        assert_eq!(st.layout.local_height, 300.0);
+        assert!(st.prefs.editor.is_empty());
+        assert_eq!((st.prefs.ui_scale, st.prefs.term_font, st.prefs.light), (1.0, 13.0, false));
+    }
+
+    #[test]
+    fn sauvegarde_et_relecture_dans_un_dossier_choisi() {
+        let dir = std::env::temp_dir().join(format!("lucarne-store-{}", std::process::id()));
+        // Sûr ici : seul ce test lit cette variable dans ce binaire de test.
+        unsafe { std::env::set_var("LUCARNE_CONFIG_DIR", &dir) };
+        let mut st = Store::default();
+        st.sessions.push(s(1, "a", false, ""));
+        st.save().unwrap();
+        assert!(dir.join("sessions.toml").exists());
+        assert_eq!(Store::load().sessions.len(), 1);
+        unsafe { std::env::remove_var("LUCARNE_CONFIG_DIR") };
+    }
+
+    #[test]
+    fn reprise_de_l_ancienne_config() {
+        let base = std::env::temp_dir().join(format!("lucarne-migr-{}", std::process::id()));
+        let (old, new) = (base.join("termcible"), base.join("lucarne"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("sessions.toml"), "[[sessions]]\nid = 1\nhost = \"10.0.0.1\"\n").unwrap();
+        std::fs::write(old.join("historique.jsonl"), "{}\n").unwrap();
+        assert_eq!(migrate_from(&old, &new).unwrap(), 2);
+        assert!(new.join("sessions.toml").exists() && old.join("sessions.toml").exists(), "copie, pas déplacement");
+        std::fs::write(new.join("sessions.toml"), "nouveau").unwrap();
+        assert_eq!(migrate_from(&old, &new).unwrap(), 0, "ne remplace jamais une config existante");
+        assert_eq!(std::fs::read_to_string(new.join("sessions.toml")).unwrap(), "nouveau");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
