@@ -1,6 +1,6 @@
 # Lucarne
 
-Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers de la cible à gauche, avec envoi par glisser-déposer. **La cible n'a besoin que de SSH et d'un shell (BusyBox suffit) : pas de SFTP, pas de FTP, pas de scp.**
+Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers de la cible à gauche, avec envoi par glisser-déposer. Un terminal local (PowerShell…) est aussi disponible. **La cible n'a besoin que de SSH et d'un shell (BusyBox suffit) : pas de SFTP, pas de FTP, pas de scp.**
 
 ## Fonctions
 
@@ -36,6 +36,9 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
   - La liste des dossiers n'utilise pas sudo.
 - Navigation : double-clic, ↑, barre de chemin
 - **Envoi par glisser-déposer** depuis l'explorateur, fichiers et dossiers, avec progression et file d'attente
+- **Récupération de dossiers entiers** : glisser un dossier de la cible vers « Ce PC » (ou vers l'Explorateur Windows), bouton Récupérer, clic droit « Récupérer le dossier dans le PC ». L'arborescence est recréée sur le PC, dossiers vides compris. Si le dossier existe déjà sur le PC, l'appli demande avant de fusionner. Les liens symboliques sont ignorés et comptés dans le message de fin. Sans panneau « Ce PC », l'appli demande le dossier de destination.
+- **Transferts en parallèle** : les fichiers d'un dossier, envoyé comme récupéré, passent **4 à la fois**, chacun sur son propre canal de la même connexion SSH. Pour beaucoup de petits fichiers, les allers-retours (ouverture du canal, `cat`, `md5sum`) se recouvrent au lieu de s'additionner. Un sous-dossier illisible arrête la récupération avec le diagnostic habituel et la proposition sudo, au lieu de laisser une copie incomplète.
+- **Débit affiché** pendant le transfert, à côté du pourcentage : vitesse sur les 3 dernières secondes et temps restant (`45 % · 11.8 Mo/s · reste 12 s`). Le message de fin et l'historique donnent la **vitesse moyenne** (`… · MD5 vérifié ✓ · 10.4 Mo/s`).
 - **Vérification MD5** après chaque envoi : le MD5 est calculé pendant l'envoi et comparé à `md5sum` sur la cible. Si la cible n'a pas `md5sum`, l'envoi est signalé « non vérifié ».
 - Récupérer, renommer, nouveau dossier, supprimer (avec confirmation)
 
@@ -50,6 +53,12 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 - Les noms trop longs (fichiers, sessions, onglets, chemins de l'historique) sont **coupés avec « … »** en gardant la fin et l'extension (`Mission.Imp…x264.mkv`) ; le nom complet s'affiche au survol
 - **Journal de session** (bouton ⊙ Journal au-dessus du terminal) : tout ce qui s'affiche est écrit dans un fichier texte, **une ligne = une heure** (`[2026-12-19 00:08:30] diffusion: vm 6821`). Couleurs et séquences d'échappement retirées, retours chariot (barres de progression) gérés. Un dossier par session, un fichier par démarrage : `Documents/Lucarne/journaux/<session>/<date>.log`. Badge **REC** sur l'onglet. Option « Enregistrer automatiquement chaque session » et dossier réglables dans ⚙ Préférences. Une reconnexion est notée dans le journal.
 - Panneaux redimensionnables, largeurs mémorisées
+
+**Terminal local** (bouton « Terminal local » à côté de Diffusion, ou **Ctrl+Maj+L**)
+- Un onglet avec un shell **sur ton PC**, sans connexion : PowerShell 7 (`pwsh`) s'il est installé, sinon Windows PowerShell (`$SHELL` sous Linux). À gauche, le panneau « Ce PC » s'ouvre sur ton dossier personnel ; un double-clic sur un fichier l'ouvre avec le programme associé.
+- Autre shell possible dans ⚙ Préférences : `cmd.exe`, `wsl.exe`, `"C:\Program Files\Git\bin\bash.exe" --login -i`…
+- Même confort que le terminal SSH : copier/coller, défilement, taille du texte, thème, commandes favorites (boutons, raccourcis, abréviations). `exit` affiche « Nouveau shell ».
+- Pas de journal de session ni de diffusion pour le terminal local.
 
 **Commandes favorites** (icône ⚡ en bas de la barre latérale, ou « + Commande favorite » au-dessus du terminal)
 - Une commande = un nom, une ou plusieurs lignes, et en option :
@@ -84,6 +93,7 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 | Touche | Action |
 |---|---|
 | Ctrl+T | Nouvelle session |
+| Ctrl+Maj+L | Terminal local (shell du PC) |
 | Ctrl+W | Fermer l'onglet |
 | Ctrl+Tab / Ctrl+Maj+Tab | Onglet suivant / précédent |
 | Ctrl+F | Rechercher une session |
@@ -106,6 +116,8 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 | Lister un dossier | petit script `sh` + `ls -ldn` sur un canal exec |
 | Envoyer | `cat > fichier.part && mv fichier.part fichier`, puis `md5sum` |
 | Récupérer | `cat fichier` |
+| Récupérer un dossier | `find` + `stat` (un seul appel, BusyBox compris) pour l'arborescence, puis `cat` de 4 fichiers à la fois |
+| Terminal local | PTY du système (ConPTY sous Windows), via `iced_term` |
 
 ## Compiler
 
@@ -151,16 +163,16 @@ cargo test                 # tout
 cargo test sudo            # seulement les tests dont le nom contient « sudo »
 ```
 
-118 tests, répartis en quatre groupes :
+128 tests, répartis en plusieurs groupes :
 
 | Où | Quoi | Combien |
 |---|---|---|
-| `src/remote.rs` (`mod tests`) | Chemins, protection des noms pour le shell, tailles, messages d'erreur, `known_hosts`, tri, droits valides, génération de clé. Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), droits conservés, déplacement sudo, installation de clé sans doublon | 25 |
+| `src/remote.rs` (`mod tests`) | Chemins, protection des noms pour le shell, tailles, messages d'erreur, `known_hosts`, tri, droits valides, génération de clé. Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon. Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés | 27 |
 | `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
 | `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
-| `src/session.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs` | Sessions, anciens fichiers de config, fichiers du PC, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre) | 20 |
-| `src/main.rs`, `src/view.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances** | 31 |
-| `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH** | 17 |
+| `src/session.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs` | Sessions, anciens fichiers de config, fichiers du PC, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant) | 26 |
+| `src/main.rs`, `src/view.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, construction de la vue | 40 |
+| `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH**, **récupération d'un dossier entier en parallèle** (MD5 comparé, dossier vide recréé, lien ignoré), **dossier root refusé puis récupéré via sudo** | 19 |
 
 Les tests d'intégration ont besoin d'une cible de test. Le script la monte en local (Debian/Ubuntu, en root : conteneur ou VM jetable) :
 
@@ -197,7 +209,9 @@ Thèmes sombre et clair maison (`src/style.rs`, palettes `DARK` et `LIGHT`) : un
 ## Limites / suite possible
 
 - Le glisser vers l'explorateur utilise la crate `drag` sous Windows et macOS. Il n'a pas pu être testé ici : à valider sur ton PC.
-- Récupération de dossiers entiers non gérée (téléchargement et glisser).
+- Les transferts parallèles partagent une seule connexion SSH, donc un seul processus `sshd` côté cible : sur un gros fichier unique, le débit reste limité par le chiffrement sur un cœur de la cible. Plusieurs connexions en parallèle seraient la piste suivante.
+- Plusieurs fichiers sélectionnés au premier niveau (« Envoyer (n) ») partent encore l'un après l'autre. Seul le contenu d'un dossier part en parallèle.
+- Un nom de fichier de la cible interdit sous Windows (`:`, `*`, `?`…) arrête la récupération du dossier, avec le nom en cause dans le message.
 - Édition : si le fichier est modifié sur la cible pendant que tu l'édites, ta version l'écrase (pas de détection de conflit).
 - Le panneau ne suit pas encore le `cd` du terminal (piste : OSC 7 dans le prompt de la cible).
 - Port série non géré.

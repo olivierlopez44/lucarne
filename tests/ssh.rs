@@ -218,7 +218,8 @@ async fn envoi_dossier_et_recuperation_multiple() {
     std::fs::create_dir_all(l.join("projet/sous dossier")).unwrap();
     std::fs::write(l.join("projet/a.txt"), "A").unwrap();
     std::fs::write(l.join("projet/sous dossier/b.txt"), "BB").unwrap();
-    ok(finish(remote::upload(r.clone(), l.join("projet"), d.clone(), Sudo::default())).await);
+    let m = ok(finish(remote::upload(r.clone(), l.join("projet"), d.clone(), Sudo::default())).await);
+    assert!(m.contains("2 fichiers") && m.contains("MD5 vérifié ✓"), "{m}");
     assert_eq!(sh(&r, &format!("cat '{d}/projet/sous dossier/b.txt'")).await, "BB");
 
     let out = local_dir("tree-back");
@@ -229,6 +230,46 @@ async fn envoi_dossier_et_recuperation_multiple() {
     let m = ok(finish(remote::download_many(r.clone(), items, Sudo::default())).await);
     assert!(m.starts_with("2 fichiers"), "{m}");
     assert_eq!(std::fs::read_to_string(out.join("b.txt")).unwrap(), "BB");
+}
+
+#[tokio::test]
+async fn recuperation_d_un_dossier_entier_en_parallele() {
+    use md5::{Digest, Md5};
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let d = scratch(&r, "dirdl").await;
+    sh(
+        &r,
+        &format!(
+            "mkdir -p '{d}/src/sous dossier/vide' && i=0; while [ $i -lt 40 ]; do printf \"f$i\" > '{d}/src/sous dossier/f'$i.txt; i=$((i+1)); done; \
+             head -c 300000 /dev/urandom > {d}/src/gros.bin && ln -s gros.bin {d}/src/lien"
+        ),
+    )
+    .await;
+    let out = local_dir("dirdl");
+    let item = remote::Fetch { remote: format!("{d}/src"), local: out.join("src"), size: 0, is_dir: true };
+    let m = ok(finish(remote::download_items(r.clone(), vec![item], Sudo::default())).await);
+    assert!(m.starts_with("41 fichiers récupérés") && m.contains("1 lien"), "{m}");
+    assert_eq!(std::fs::read_to_string(out.join("src/sous dossier/f7.txt")).unwrap(), "f7");
+    assert!(out.join("src/sous dossier/vide").is_dir(), "dossier vide recréé");
+    assert!(!out.join("src/lien").exists(), "lien ignoré");
+    let local_md5: String = Md5::digest(std::fs::read(out.join("src/gros.bin")).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+    let remote_md5 = sh(&r, &format!("md5sum {d}/src/gros.bin | cut -d' ' -f1")).await;
+    assert_eq!(local_md5, remote_md5);
+}
+
+#[tokio::test]
+async fn dossier_root_refuse_puis_recupere_via_sudo() {
+    let Some(e) = env() else { return };
+    let _lock = ROOT_DIR_LOCK.lock().await;
+    let item = |l: &PathBuf| vec![remote::Fetch { remote: e.root_dir.clone(), local: l.join("root"), size: 0, is_dir: true }];
+    let l = local_dir("dirdl-root");
+    let r = e.as_user().await;
+    let t = finish(remote::download_items(r.clone(), item(&l), Sudo::default())).await;
+    assert!(matches!(t, Transfer::Denied(_)), "{t:?}");
+    let r = e.as_admin().await;
+    ok(finish(remote::download_items(r.clone(), item(&l), e.sudo())).await);
+    assert!(std::fs::read_to_string(l.join("root/app.conf")).unwrap().contains("[modbus]"));
 }
 
 #[tokio::test]

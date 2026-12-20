@@ -6,7 +6,7 @@
 //!   récupérer -> `cat fichier`
 //!   supprimer -> `rm -rf`, créer -> `mkdir`, renommer -> `mv`
 
-use iced::futures::{SinkExt, Stream};
+use iced::futures::{SinkExt, Stream, StreamExt, stream};
 use russh::client;
 use russh::keys::{
     HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, check_known_hosts,
@@ -14,8 +14,9 @@ use russh::keys::{
 };
 use russh::{ChannelMsg, Disconnect};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use md5::{Digest, Md5};
@@ -794,44 +795,168 @@ async fn upload_any(
     Ok(format!("{sent} · via sudo"))
 }
 
-async fn upload_inner(
-    remote: &Remote,
-    local: &std::path::Path,
-    remote_dir: &str,
-    out: &mut iced::futures::channel::mpsc::Sender<Transfer>,
-) -> Result<String, String> {
-    let name = local
-        .file_name()
-        .ok_or("nom de fichier invalide")?
-        .to_string_lossy()
-        .to_string();
+/// Nombre de fichiers transférés en même temps (un canal SSH chacun, sur la
+/// même connexion). Masque les allers-retours par fichier (ouverture du
+/// canal, `cat`, `md5sum`), ce qui compte surtout pour beaucoup de petits
+/// fichiers. Reste sous la limite d'OpenSSH (`MaxSessions` = 10 canaux).
+pub const PARALLEL: usize = 4;
 
-    // Dossier : on le recrée et on envoie son contenu.
-    if local.is_dir() {
-        let target = join(remote_dir, &name);
-        remote.run_ok(&format!("mkdir -p -- {}", quote(&target))).await?;
-        let mut count = 0;
-        for e in std::fs::read_dir(local).map_err(|e| e.to_string())? {
-            let p = e.map_err(|e| e.to_string())?.path();
-            Box::pin(upload_inner(remote, &p, &target, out)).await?;
-            count += 1;
-        }
-        return Ok(format!("{name}/ envoyé ({count} éléments)"));
+/// Intervalle minimal entre deux messages de progression vers l'interface.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+type Out = iced::futures::channel::mpsc::Sender<Transfer>;
+
+/// Compteur d'octets partagé par des transferts parallèles. Prévient
+/// l'interface au plus toutes les `PROGRESS_EVERY` (à 100 Mo/s, un message
+/// par bloc de 32 Ko ferait 3 000 rafraîchissements par seconde).
+struct Meter {
+    done: AtomicU64,
+    total: u64,
+    last: Mutex<Option<Instant>>,
+    out: Out,
+}
+
+impl Meter {
+    fn new(total: u64, out: Out) -> Self {
+        Self { done: AtomicU64::new(0), total, last: Mutex::new(None), out }
     }
 
-    let mut file = tokio::fs::File::open(local).await.map_err(|e| e.to_string())?;
-    let total = file.metadata().await.map_err(|e| e.to_string())?.len();
-    let dest = join(remote_dir, &name);
-    let tmp = format!("{dest}.part");
+    async fn add(&self, n: u64) {
+        let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
+        let due = {
+            let mut last = self.last.lock().unwrap();
+            let due = last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY);
+            if due {
+                *last = Some(Instant::now());
+            }
+            due
+        };
+        if due {
+            let _ = self.out.clone().send(Transfer::Progress { done, total: self.total }).await;
+        }
+    }
+
+    /// Dernière progression (100 %), même si elle tombe entre deux envois.
+    async fn flush(&self) {
+        let done = self.done.load(Ordering::Relaxed);
+        let _ = self.out.clone().send(Transfer::Progress { done, total: self.total }).await;
+    }
+}
+
+/// Contenu d'un dossier de la cible, chemins relatifs avec `/`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Tree {
+    pub dirs: Vec<String>,
+    pub files: Vec<(String, u64)>,
+    /// Liens symboliques, ignorés (risque de boucle ou de sortir du dossier).
+    pub links: usize,
+}
+
+/// Script de listage récursif, compatible BusyBox : trois sections
+/// (`#d` dossiers, `#l` liens, `#f` « taille chemin » des fichiers), chemins
+/// en `./…` comme les donne `find`. `stat` en un seul appel pour tous les
+/// fichiers si possible (`-exec … {} +`), sinon `ls -ldn` fichier par fichier.
+pub fn tree_script(dir: &str) -> String {
+    format!(
+        r#"cd -- {d} || exit 1
+echo '#d'; find . -type d
+echo '#l'; find . -type l
+echo '#f'
+if find /dev/null -exec true {{}} + >/dev/null 2>&1 && stat -c %s /dev/null >/dev/null 2>&1; then
+  find . -type f -exec stat -c '%s %n' {{}} +
+else
+  find . -type f | while IFS= read -r f; do set -- $(ls -ldn -- "$f" 2>/dev/null); printf '%s %s\n' "${{5:-0}}" "$f"; done
+fi"#,
+        d = quote(dir)
+    )
+}
+
+/// Chemin relatif sans `..` ni composant vide : une cible ne doit pas
+/// pouvoir faire écrire en dehors du dossier choisi sur le PC.
+fn safe_rel(rel: &str) -> bool {
+    !rel.is_empty() && rel.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// Lit la sortie de `tree_script`.
+pub fn parse_tree(text: &str) -> Tree {
+    let mut t = Tree::default();
+    let mut section = ' ';
+    for line in text.lines() {
+        match line {
+            "#d" => section = 'd',
+            "#l" => section = 'l',
+            "#f" => section = 'f',
+            _ => {
+                let rel = |p: &str| p.strip_prefix("./").filter(|r| safe_rel(r)).map(str::to_string);
+                match section {
+                    'd' => t.dirs.extend(rel(line)),
+                    'l' => t.links += usize::from(rel(line).is_some()),
+                    'f' => {
+                        if let Some((size, path)) = line.split_once(' ') {
+                            if let Some(r) = rel(path) {
+                                t.files.push((r, size.parse().unwrap_or(0)));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    t
+}
+
+/// Chemin local d'un chemin relatif de la cible (`a/b/c`).
+fn local_join(base: &std::path::Path, rel: &str) -> PathBuf {
+    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
+}
+
+/// Contenu d'un dossier du PC : dossiers puis fichiers (relatifs, avec `/`).
+/// Les liens vers des dossiers sont ignorés (boucles possibles).
+fn walk_local(root: &std::path::Path) -> Result<(Vec<String>, Vec<(String, PathBuf, u64)>), String> {
+    let (mut dirs, mut files) = (vec![], vec![]);
+    let mut todo = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = todo.pop() {
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("{} : {e}", dir.display()))? {
+            let e = e.map_err(|e| e.to_string())?;
+            let name = e.file_name().to_string_lossy().to_string();
+            let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let ft = e.file_type().map_err(|e| e.to_string())?;
+            if ft.is_dir() {
+                dirs.push(r.clone());
+                todo.push((e.path(), r));
+            } else if let Ok(m) = std::fs::metadata(e.path()) {
+                // Lien vers un fichier : suivi ; lien vers un dossier : ignoré.
+                if m.is_file() {
+                    files.push((r, e.path(), m.len()));
+                }
+            }
+        }
+    }
+    dirs.sort();
+    Ok((dirs, files))
+}
+
+/// Résultat de la vérification MD5 d'un fichier envoyé.
+enum Check {
+    Verified,
+    /// La cible n'a pas `md5sum`.
+    Unverified,
+}
+
+/// Envoie un fichier dans `dest` (via `.part`), avec MD5 calculé à la volée
+/// puis comparé à `md5sum` sur la cible. Renvoie le MD5 local.
+async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: &Meter) -> Result<(String, Check), String> {
+    let name = dest.rsplit('/').next().unwrap_or(dest).to_string();
+    let mut file = tokio::fs::File::open(local).await.map_err(|e| format!("{} : {e}", local.display()))?;
     // Écriture dans un .part puis renommage (le fichier n'apparaît qu'une fois complet).
     // Si le fichier existait, on reprend ses droits (ex. +x d'un binaire ou d'un script).
-    let cmd = upload_cmd(&tmp, &dest);
+    let cmd = upload_cmd(&format!("{dest}.part"), dest);
 
     let mut ch = remote.handle.channel_open_session().await.map_err(|e| e.to_string())?;
     ch.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
     let mut buf = vec![0u8; CHUNK];
-    let mut done = 0u64;
     let mut hasher = Md5::new();
     loop {
         let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
@@ -840,8 +965,7 @@ async fn upload_inner(
         }
         hasher.update(&buf[..n]);
         ch.data(&buf[..n]).await.map_err(|e| e.to_string())?;
-        done += n as u64;
-        let _ = out.send(Transfer::Progress { done, total }).await;
+        meter.add(n as u64).await;
     }
     ch.eof().await.map_err(|e| e.to_string())?;
 
@@ -858,80 +982,164 @@ async fn upload_inner(
         return Err(format!("{name} : {}", stderr.trim()));
     }
 
-    // Vérification d'intégrité : MD5 calculé à l'envoi contre md5sum sur la cible.
     let local_md5: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    let _ = out.send(Transfer::Hashed(local_md5.clone())).await;
-    let check = remote.run(&format!("md5sum -- {}", quote(&dest))).await?;
-    let remote_md5 = String::from_utf8_lossy(&check.stdout)
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-    let size = human_size(total);
+    let check = remote.run(&format!("md5sum -- {}", quote(dest))).await?;
+    let remote_md5 = String::from_utf8_lossy(&check.stdout).split_whitespace().next().unwrap_or_default().to_lowercase();
     match check.code {
-        Some(0) if remote_md5 == local_md5 => Ok(format!("{name} envoyé ({size}) · MD5 vérifié ✓")),
-        Some(0) => Err(format!(
-            "{name} : MD5 différent ! local {local_md5}, cible {remote_md5}. Fichier corrompu, renvoie-le."
-        )),
-        _ => Ok(format!("{name} envoyé ({size}) · md5sum absent sur la cible, non vérifié")),
+        Some(0) if remote_md5 == local_md5 => Ok((local_md5, Check::Verified)),
+        Some(0) => Err(format!("{name} : MD5 différent ! local {local_md5}, cible {remote_md5}. Fichier corrompu, renvoie-le.")),
+        _ => Ok((local_md5, Check::Unverified)),
     }
 }
 
-/// Récupère un fichier distant vers un chemin local.
-pub fn download(
-    remote: Arc<Remote>,
-    remote_path: String,
-    total: u64,
-    local: PathBuf,
-    sudo: Sudo,
-) -> impl Stream<Item = Transfer> {
-    iced::stream::channel(64, async move |mut out| {
-        let res: Result<String, OpError> = async {
-            let mut ch = remote.handle.channel_open_session().await.map_err(|e| e.to_string())?;
-            let cat = format!("cat -- {}", quote(&remote_path));
-            let cmd = match (&sudo.enabled, &sudo.password) {
-                (false, _) => cat,
-                (true, Some(_)) => format!("sudo -S -p '' {cat}"),
-                (true, None) => format!("sudo -n {cat}"),
-            };
-            ch.exec(true, cmd).await.map_err(|e| e.to_string())?;
-            if let (true, Some(pw)) = (sudo.enabled, &sudo.password) {
-                ch.data(format!("{pw}\n").as_bytes()).await.map_err(|e| e.to_string())?;
-            }
-            let mut file = tokio::fs::File::create(&local).await.map_err(|e| e.to_string())?;
-            let (mut done, mut code, mut stderr) = (0u64, None, String::new());
-            while let Some(msg) = ch.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } => {
-                        file.write_all(&data).await.map_err(|e| e.to_string())?;
-                        done += data.len() as u64;
-                        let _ = out.send(Transfer::Progress { done, total }).await;
-                    }
-                    ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
-                    ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
-                    _ => {}
-                }
-            }
-            file.flush().await.map_err(|e| e.to_string())?;
-            if code == Some(0) {
-                return Ok(format!(
-                    "{} récupéré ({})",
-                    local.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
-                    human_size(done)
-                ));
-            }
-            let _ = tokio::fs::remove_file(&local).await;
-            let low = stderr.to_lowercase();
-            if sudo.enabled && (low.contains("password is required") || low.contains("incorrect password") || low.contains("try again")) {
-                return Err(OpError::SudoPassword);
-            }
-            if !sudo.enabled && is_denied(&stderr) {
-                return Err(OpError::Denied(remote.diagnose(&parent(&remote_path)).await));
-            }
-            Err(OpError::Msg(stderr.trim().to_string()))
+/// `mkdir -p` de nombreux dossiers, par paquets (ligne de commande bornée
+/// sur les petites cibles).
+async fn mkdirs(remote: &Remote, paths: &[String]) -> Result<(), String> {
+    let mut batch = String::new();
+    for (i, p) in paths.iter().enumerate() {
+        batch.push(' ');
+        batch.push_str(&quote(p));
+        if batch.len() > 16 * 1024 || i + 1 == paths.len() {
+            remote.run_ok(&format!("mkdir -p --{batch}")).await?;
+            batch.clear();
         }
-        .await;
-        let msg = match res {
+    }
+    Ok(())
+}
+
+async fn upload_inner(remote: &Remote, local: &std::path::Path, remote_dir: &str, out: &mut Out) -> Result<String, String> {
+    let name = local.file_name().ok_or("nom de fichier invalide")?.to_string_lossy().to_string();
+
+    if !local.is_dir() {
+        let total = tokio::fs::metadata(local).await.map_err(|e| e.to_string())?.len();
+        let meter = Meter::new(total, out.clone());
+        let (md5, check) = send_file(remote, local, &join(remote_dir, &name), &meter).await?;
+        meter.flush().await;
+        let _ = out.send(Transfer::Hashed(md5)).await;
+        let size = human_size(total);
+        return Ok(match check {
+            Check::Verified => format!("{name} envoyé ({size}) · MD5 vérifié ✓"),
+            Check::Unverified => format!("{name} envoyé ({size}) · md5sum absent sur la cible, non vérifié"),
+        });
+    }
+
+    // Dossier : toute l'arborescence d'abord (dossiers créés en une fois),
+    // puis les fichiers, `PARALLEL` à la fois.
+    let root = local.to_path_buf();
+    let (dirs, files) = tokio::task::spawn_blocking(move || walk_local(&root)).await.map_err(|e| e.to_string())??;
+    let target = join(remote_dir, &name);
+    let mut all_dirs = vec![target.clone()];
+    all_dirs.extend(dirs.iter().map(|d| join(&target, d)));
+    mkdirs(remote, &all_dirs).await?;
+
+    let total: u64 = files.iter().map(|f| f.2).sum();
+    let count = files.len();
+    let meter = Meter::new(total, out.clone());
+    let mut unverified = 0;
+    {
+        let meter = &meter;
+        let target = &target;
+        let mut jobs = stream::iter(files.into_iter().map(|(rel, path, _)| async move {
+            send_file(remote, &path, &join(target, &rel), meter).await
+        }))
+        .buffer_unordered(PARALLEL);
+        while let Some(r) = jobs.next().await {
+            if let (_, Check::Unverified) = r? {
+                unverified += 1;
+            }
+        }
+    }
+    meter.flush().await;
+    let what = format!("{name}/ envoyé ({count} fichier{}, {})", if count > 1 { "s" } else { "" }, human_size(total));
+    Ok(match unverified {
+        0 if count > 0 => format!("{what} · MD5 vérifié ✓"),
+        0 => what,
+        n if n == count => format!("{what} · md5sum absent sur la cible, non vérifié"),
+        n => format!("{what} · {n} non vérifié(s)"),
+    })
+}
+
+/// Élément à récupérer : un fichier, ou un dossier entier.
+#[derive(Debug, Clone)]
+pub struct Fetch {
+    pub remote: String,
+    pub local: PathBuf,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// Récupère un fichier distant vers un chemin local (`sudo cat` si besoin).
+async fn fetch(remote: &Remote, remote_path: &str, local: &std::path::Path, sudo: &Sudo, meter: &Meter) -> Result<u64, OpError> {
+    let mut ch = remote.handle.channel_open_session().await.map_err(|e| e.to_string())?;
+    let cat = format!("cat -- {}", quote(remote_path));
+    let cmd = match (&sudo.enabled, &sudo.password) {
+        (false, _) => cat,
+        (true, Some(_)) => format!("sudo -S -p '' {cat}"),
+        (true, None) => format!("sudo -n {cat}"),
+    };
+    ch.exec(true, cmd).await.map_err(|e| e.to_string())?;
+    if let (true, Some(pw)) = (sudo.enabled, &sudo.password) {
+        ch.data(format!("{pw}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    }
+    let mut file = tokio::fs::File::create(local).await.map_err(|e| format!("{} : {e}", local.display()))?;
+    let (mut done, mut code, mut stderr) = (0u64, None, String::new());
+    while let Some(msg) = ch.wait().await {
+        match msg {
+            ChannelMsg::Data { data } => {
+                file.write_all(&data).await.map_err(|e| e.to_string())?;
+                done += data.len() as u64;
+                meter.add(data.len() as u64).await;
+            }
+            ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
+            ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+            _ => {}
+        }
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    if code == Some(0) {
+        return Ok(done);
+    }
+    let _ = tokio::fs::remove_file(local).await;
+    let low = stderr.to_lowercase();
+    if sudo.enabled && (low.contains("password is required") || low.contains("incorrect password") || low.contains("try again")) {
+        return Err(OpError::SudoPassword);
+    }
+    if !sudo.enabled && is_denied(&stderr) {
+        return Err(OpError::Denied(remote.diagnose(&parent(remote_path)).await));
+    }
+    let name = remote_path.rsplit('/').next().unwrap_or(remote_path);
+    Err(OpError::Msg(format!("{name} : {}", stderr.trim())))
+}
+
+impl Remote {
+    /// Arborescence d'un dossier (via sudo si demandé, pour les dossiers
+    /// réservés à root).
+    pub async fn tree(&self, dir: &str, sudo: &Sudo) -> Result<Tree, OpError> {
+        let script = tree_script(dir);
+        let out = if sudo.enabled {
+            self.sudo(&script, sudo.password.as_deref()).await?
+        } else {
+            self.run(&format!("sh -c {}", quote(&script))).await?
+        };
+        // `find` continue après un sous-dossier illisible : sans sudo, on ne
+        // veut pas d'une copie incomplète qui passerait inaperçue.
+        if !sudo.enabled && is_denied(&out.stderr) {
+            return Err(OpError::Denied(self.diagnose(dir).await));
+        }
+        if out.code != Some(0) {
+            let err = out.stderr.trim();
+            return Err(OpError::Msg(if err.is_empty() { format!("impossible de lister {dir}") } else { err.to_string() }));
+        }
+        Ok(parse_tree(&String::from_utf8_lossy(&out.stdout)))
+    }
+}
+
+/// Récupère des fichiers et des dossiers entiers, `PARALLEL` fichiers à la
+/// fois, avec une progression globale.
+pub fn download_items(remote: Arc<Remote>, items: Vec<Fetch>, sudo: Sudo) -> impl Stream<Item = Transfer> {
+    iced::stream::channel(64, async move |mut out| {
+        let msg = match download_all(&remote, items, &sudo, out.clone()).await {
             Ok(m) => Transfer::Finished(Ok(m)),
             Err(OpError::Denied(d)) => Transfer::Denied(d),
             Err(OpError::SudoPassword) => Transfer::SudoPassword,
@@ -941,43 +1149,73 @@ pub fn download(
     })
 }
 
-/// Récupère plusieurs fichiers à la suite, progression globale.
+async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out) -> Result<String, OpError> {
+    let single = match items.as_slice() {
+        [one] if !one.is_dir => one.local.file_name().map(|n| n.to_string_lossy().to_string()),
+        _ => None,
+    };
+    // Les dossiers sont développés en fichiers ; leur arborescence est
+    // recréée sur le PC (dossiers vides compris).
+    let mut files: Vec<(String, PathBuf, u64)> = vec![];
+    let (mut dirs, mut links) = (0usize, 0usize);
+    for it in items {
+        if !it.is_dir {
+            files.push((it.remote, it.local, it.size));
+            continue;
+        }
+        let tree = remote.tree(&it.remote, sudo).await?;
+        dirs += 1 + tree.dirs.len();
+        links += tree.links;
+        let mk = |p: &std::path::Path| std::fs::create_dir_all(p).map_err(|e| OpError::Msg(format!("{} : {e}", p.display())));
+        mk(&it.local)?;
+        for d in &tree.dirs {
+            mk(&local_join(&it.local, d))?;
+        }
+        for (rel, size) in tree.files {
+            files.push((join(&it.remote, &rel), local_join(&it.local, &rel), size));
+        }
+    }
+
+    let total: u64 = files.iter().map(|f| f.2).sum();
+    let count = files.len();
+    let meter = Meter::new(total, out);
+    {
+        let meter = &meter;
+        let mut jobs = stream::iter(files.into_iter().map(|(r, l, _)| async move { fetch(remote, &r, &l, sudo, meter).await }))
+            .buffer_unordered(PARALLEL);
+        // Première erreur : on arrête tout (les canaux en cours sont fermés).
+        while let Some(r) = jobs.next().await {
+            r?;
+        }
+    }
+    meter.flush().await;
+    let size = human_size(meter.done.load(Ordering::Relaxed));
+    let mut msg = match (single, dirs) {
+        (Some(name), _) => format!("{name} récupéré ({size})"),
+        (None, 0) => format!("{count} fichiers récupérés ({size})"),
+        (None, d) => format!(
+            "{count} fichier{} récupéré{} ({size}), {d} dossier{}",
+            if count > 1 { "s" } else { "" },
+            if count > 1 { "s" } else { "" },
+            if d > 1 { "s" } else { "" }
+        ),
+    };
+    if links > 0 {
+        msg.push_str(&format!(" · {links} lien(s) symbolique(s) ignoré(s)"));
+    }
+    Ok(msg)
+}
+
+/// Récupère un fichier distant vers un chemin local.
+pub fn download(remote: Arc<Remote>, remote_path: String, total: u64, local: PathBuf, sudo: Sudo) -> impl Stream<Item = Transfer> {
+    download_items(remote, vec![Fetch { remote: remote_path, local, size: total, is_dir: false }], sudo)
+}
+
+/// Récupère plusieurs fichiers, progression globale.
 /// Chaque élément : (chemin distant, taille, chemin local).
 pub fn download_many(remote: Arc<Remote>, items: Vec<(String, u64, PathBuf)>, sudo: Sudo) -> impl Stream<Item = Transfer> {
-    use iced::futures::StreamExt;
-    iced::stream::channel(64, async move |mut out| {
-        let total: u64 = items.iter().map(|i| i.1).sum();
-        let count = items.len();
-        let mut base = 0u64;
-        for (path, size, local) in items {
-            let mut s = Box::pin(download(remote.clone(), path, size, local, sudo.clone()));
-            while let Some(t) = s.next().await {
-                match t {
-                    Transfer::Progress { done, .. } => {
-                        let _ = out.send(Transfer::Progress { done: base + done, total }).await;
-                    }
-                    Transfer::Finished(Ok(m)) if count == 1 => {
-                        let _ = out.send(Transfer::Finished(Ok(m))).await;
-                        return;
-                    }
-                    Transfer::Finished(Ok(_)) => {}
-                    Transfer::Finished(Err(e)) => {
-                        let _ = out.send(Transfer::Finished(Err(e))).await;
-                        return;
-                    }
-                    Transfer::Hashed(_) => {}
-                    other @ (Transfer::Denied(_) | Transfer::SudoPassword) => {
-                        let _ = out.send(other).await;
-                        return;
-                    }
-                }
-            }
-            base += size;
-        }
-        let _ = out
-            .send(Transfer::Finished(Ok(format!("{count} fichiers récupérés ({})", human_size(total)))))
-            .await;
-    })
+    let items = items.into_iter().map(|(remote, size, local)| Fetch { remote, local, size, is_dir: false }).collect();
+    download_items(remote, items, sudo)
 }
 
 pub fn human_size(n: u64) -> String {
@@ -1245,7 +1483,7 @@ mod tests {
             // Dossier d'applets : ls, stat, mv… viennent alors de BusyBox.
             let applets = std::env::temp_dir().join(format!("lucarne-bb-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&applets);
-            for a in ["sh", "ls", "stat", "cat", "mv", "chmod", "chown", "cp", "pwd", "printf", "rm", "mkdir", "dirname"] {
+            for a in ["sh", "ls", "stat", "cat", "mv", "chmod", "chown", "cp", "pwd", "printf", "rm", "mkdir", "dirname", "find", "true"] {
                 let _ = std::os::unix::fs::symlink(&bb, applets.join(a));
             }
             v.push(("busybox".to_string(), Sh { prog: applets.join("sh"), path: Some(applets) }));
@@ -1333,6 +1571,62 @@ mod tests {
         }
         for (name, sh) in shells() {
             let (code, _, _) = run_sh(sh, &list_script("/n/existe/pas"), b"");
+            assert_ne!(code, 0, "[{name}] dossier absent → erreur");
+        }
+    }
+
+    #[test]
+    fn analyse_arborescence_et_chemins_dangereux() {
+        let out = "#d\n.\n./a b\n./a b/vide\n./../evasion\n#l\n./lien\n#f\n5 ./a b/x y.txt\n0 ./-tiret\n3 ./../../etc/passwd\n7 /abs\n";
+        let t = parse_tree(out);
+        assert_eq!(t.dirs, vec!["a b", "a b/vide"]);
+        assert_eq!(t.files, vec![("a b/x y.txt".to_string(), 5), ("-tiret".to_string(), 0)]);
+        assert_eq!(t.links, 1);
+        let base = std::path::Path::new("base");
+        assert_eq!(local_join(base, "a b/x y.txt"), base.join("a b").join("x y.txt"));
+    }
+
+    #[test]
+    fn parcours_d_un_dossier_du_pc() {
+        let d = temp_dir("walk");
+        std::fs::create_dir_all(d.join("a/vide")).unwrap();
+        std::fs::write(d.join("a/f.txt"), b"abc").unwrap();
+        std::fs::write(d.join("racine"), b"x").unwrap();
+        let (dirs, mut files) = walk_local(&d).unwrap();
+        files.sort();
+        assert_eq!(dirs, vec!["a", "a/vide"]);
+        let rel: Vec<(&str, u64)> = files.iter().map(|f| (f.0.as_str(), f.2)).collect();
+        assert_eq!(rel, vec![("a/f.txt", 3), ("racine", 1)]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listage_recursif_noms_difficiles() {
+        for (name, sh) in shells() {
+            let d = temp_dir(&format!("tree-{name}"));
+            std::fs::create_dir_all(d.join("a b/vide")).unwrap();
+            std::fs::create_dir_all(d.join("l'eau")).unwrap();
+            std::fs::write(d.join("a b/x y.txt"), vec![0u8; 1234]).unwrap();
+            std::fs::write(d.join("l'eau/*"), b"etoile").unwrap();
+            std::fs::write(d.join("-tiret"), b"").unwrap();
+            std::fs::write(d.join(".cache"), b"xy").unwrap();
+            std::os::unix::fs::symlink(d.join("-tiret"), d.join("lien")).unwrap();
+
+            let (code, out, err) = run_sh(sh, &tree_script(&d.display().to_string()), b"");
+            assert_eq!(code, 0, "[{name}] {err}");
+            let mut t = parse_tree(&out);
+            t.dirs.sort();
+            t.files.sort();
+            assert_eq!(t.dirs, vec!["a b", "a b/vide", "l'eau"], "[{name}]");
+            assert_eq!(
+                t.files,
+                vec![("-tiret".into(), 0), (".cache".into(), 2), ("a b/x y.txt".into(), 1234), ("l'eau/*".into(), 6)],
+                "[{name}]"
+            );
+            assert_eq!(t.links, 1, "[{name}]");
+        }
+        for (name, sh) in shells() {
+            let (code, _, _) = run_sh(sh, &tree_script("/n/existe/pas"), b"");
             assert_ne!(code, 0, "[{name}] dossier absent → erreur");
         }
     }

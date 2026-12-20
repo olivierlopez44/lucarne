@@ -200,6 +200,7 @@ fn pass_keys(all: &[lucarne::snippets::Snippet], s: &Session) -> Vec<(iced_term:
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Shortcut {
     NewSession,
+    LocalTerminal,
     CloseTab,
     NextTab,
     PrevTab,
@@ -234,6 +235,7 @@ fn shortcut(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers, captured: b
     // Toujours actifs.
     match (key, ch) {
         (_, Some("t")) if ctrl && shift => return Some(Shortcut::NewSession),
+        (_, Some("l")) if ctrl && shift => return Some(Shortcut::LocalTerminal),
         (_, Some("w")) if ctrl && shift => return Some(Shortcut::CloseTab),
         (_, Some("f")) if ctrl && shift => return Some(Shortcut::Search),
         (Key::Named(Named::Tab), _) if ctrl => return Some(if shift { Shortcut::PrevTab } else { Shortcut::NextTab }),
@@ -304,6 +306,8 @@ enum Split {
 struct Tab {
     id: u64,
     session: Session,
+    /// Terminal local (shell du PC) : pas de connexion, pas de cible.
+    local: bool,
     /// Terminal affiché (gardé même après une coupure, pour l'historique).
     term: Option<iced_term::Terminal>,
     /// Le shell s'est terminé (exit) alors que la connexion est toujours là.
@@ -381,6 +385,8 @@ struct Files {
     confirm_delete: bool,
     queue: VecDeque<PathBuf>,
     transfer: Option<(String, f32)>,
+    /// Débit du transfert en cours (vitesse, temps restant).
+    rate: Option<lucarne::rate::Rate>,
     status: String,
     // Panneau PC
     local_dir: PathBuf,
@@ -415,6 +421,8 @@ struct PendingDownload {
     name: String,
     size: u64,
     local: PathBuf,
+    /// Dossier entier (récupéré récursivement).
+    is_dir: bool,
 }
 
 struct Overwrite {
@@ -574,6 +582,8 @@ enum Msg {
     UploadPicked(Vec<PathBuf>),
     Download,
     DownloadTo(Option<PathBuf>),
+    /// Récupérer la sélection (dossiers compris) dans un dossier choisi du PC.
+    DownloadToDir(Option<PathBuf>),
     Transfer(u64, Transfer),
     RowPress(Pane, String),
     PressMove(Point),
@@ -591,6 +601,8 @@ enum Msg {
     MonSort(lucarne::monitor::ProcSort),
     /// Ouvre un onglet de plus, même si la session est déjà ouverte.
     ConnectNew(u64),
+    /// Ouvre un onglet avec le shell du PC (PowerShell…).
+    OpenLocalTerm,
     /// Ouvre la fiche d'une copie de la session.
     DuplicateSession(u64),
     /// Barre de défilement du terminal : n lignes au-dessus du bas.
@@ -679,6 +691,9 @@ enum Msg {
     OpenPrefs,
     ClosePrefs,
     PrefEditor(String),
+    PrefLocalShell(String),
+    PrefBrowseShell,
+    PrefShellPicked(Option<PathBuf>),
     PrefBrowseEditor,
     PrefEditorPicked(Option<PathBuf>),
     DragOutReady(u64, Result<Vec<PathBuf>, String>),
@@ -900,6 +915,7 @@ impl App {
         let n = self.tabs.len();
         match sc {
             Shortcut::NewSession => return self.update(Msg::NewSession),
+            Shortcut::LocalTerminal => return self.update(Msg::OpenLocalTerm),
             Shortcut::CloseTab => {
                 if let Some(i) = self.active {
                     return self.update(Msg::CloseTab(i));
@@ -1053,6 +1069,7 @@ impl App {
                     log_path: None,
                     mon: Default::default(),
                     line: Default::default(),
+                    local: false,
                     files: Files {
                         path_input: session.initial_remote_dir(),
                         local_dir: session.initial_local_dir(),
@@ -1066,6 +1083,37 @@ impl App {
                     Task::none()
                 };
                 let task = Task::batch([connect, list_local(&tab, tab.files.local_dir.clone())]);
+                self.tabs.push(tab);
+                self.active = Some(self.tabs.len() - 1);
+                return task;
+            }
+
+            Msg::OpenLocalTerm => {
+                self.close_screens();
+                let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+                let mut session = Session::new(0);
+                session.name = "Ce PC".into();
+                let mut tab = Tab {
+                    id: self.new_id(),
+                    term: None,
+                    shell_ended: false,
+                    secret_mem: String::new(),
+                    term_cursor: Point::ORIGIN,
+                    menu: None,
+                    sudo_now: false,
+                    sudo_pw: None,
+                    broadcast_on: false,
+                    log: Arc::new(Mutex::new(None)),
+                    log_path: None,
+                    mon: Default::default(),
+                    line: Default::default(),
+                    local: true,
+                    files: Files { local_dir: home, ..Default::default() },
+                    session,
+                };
+                let term_id = self.new_id();
+                let focus = start_local_shell(&mut tab, term_id, &self.store.prefs, &self.store.snippets);
+                let task = Task::batch([focus, list_local(&tab, tab.files.local_dir.clone())]);
                 self.tabs.push(tab);
                 self.active = Some(self.tabs.len() - 1);
                 return task;
@@ -1141,15 +1189,20 @@ impl App {
                         match tab.files.remote() {
                             Some(r) if r.is_closed() => mark_lost(tab, "connexion interrompue"),
                             Some(_) => tab.shell_ended = true,
+                            None if tab.local => tab.shell_ended = true,
                             None => {}
                         }
                     }
                 }
             }
             Msg::RestartShell => {
-                if let Some(tab) = self.active_tab() {
-                    return open_shell(tab);
+                let term_id = self.new_id();
+                let Some(i) = self.active else { return Task::none() };
+                let Some(tab) = self.tabs.get_mut(i) else { return Task::none() };
+                if tab.local {
+                    return start_local_shell(tab, term_id, &self.store.prefs, &self.store.snippets);
                 }
+                return open_shell(tab);
             }
             Msg::ShellOpened(tab_id, res) => {
                 let term_id = self.new_id();
@@ -1679,32 +1732,51 @@ impl App {
                                 Msg::DownloadTo,
                             );
                         }
-                        Some(_) => t.files.status = "Récupération de dossiers pas encore gérée".into(),
-                        None => t.files.status = "Sélectionne un seul fichier".into(),
+                        _ if t.files.selected.is_empty() => t.files.status = "Sélectionne un fichier ou un dossier".into(),
+                        // Dossier(s) ou plusieurs éléments : on choisit où les ranger.
+                        _ => {
+                            return Task::perform(
+                                async {
+                                    rfd::AsyncFileDialog::new()
+                                        .set_title("Dossier du PC où récupérer")
+                                        .pick_folder()
+                                        .await
+                                        .map(|h| h.path().to_path_buf())
+                                },
+                                Msg::DownloadToDir,
+                            );
+                        }
                     }
                 }
             }
             Msg::DownloadTo(Some(local)) => {
                 if let Some(t) = self.active_tab() {
-                    let (Some(r), Some(e)) = (t.files.remote(), t.files.selected_entry().cloned())
-                    else {
-                        return Task::none();
-                    };
-                    let id = t.id;
-                    t.files.transfer = Some((format!("↓ {}", e.name), 0.0));
-                    let path = remote::join(&t.files.cwd, &e.name);
-                    let sudo = sudo_for(t);
-                    return Task::run(remote::download(r, path, e.size, local, sudo), move |x| Msg::Transfer(id, x));
+                    let Some(e) = t.files.selected_entry().cloned() else { return Task::none() };
+                    return start_downloads(t, vec![PendingDownload { name: e.name, size: e.size, local, is_dir: false }]);
                 }
             }
+            Msg::DownloadToDir(Some(dir)) => {
+                if let Some(t) = self.active_tab() {
+                    let names = t.files.selected.clone();
+                    return download_into(t, names, dir);
+                }
+            }
+            Msg::DownloadToDir(None) => {}
             Msg::DownloadTo(None) => {}
             Msg::Transfer(id, tr) => {
                 let Some(i) = self.tab_index(id) else { return Task::none() };
                 let tab = &mut self.tabs[i];
                 match tr {
                     Transfer::Progress { done, total } => {
-                        if let Some((_, p)) = tab.files.transfer.as_mut() {
+                        if let Some((label, p)) = tab.files.transfer.as_mut() {
                             *p = if total == 0 { 1.0 } else { done as f32 / total as f32 };
+                            let now = Instant::now();
+                            let same = tab.files.rate.as_mut().is_some_and(|r| r.label == *label && r.feed(done, total, now));
+                            if !same {
+                                let mut r = lucarne::rate::Rate::new(label, now);
+                                r.feed(done, total, now);
+                                tab.files.rate = Some(r);
+                            }
                         }
                     }
                     Transfer::Denied(d) => {
@@ -1718,6 +1790,12 @@ impl App {
                     }
                     Transfer::Hashed(h) => tab.files.last_md5 = Some(h),
                     Transfer::Finished(res) => {
+                        // Vitesse moyenne ajoutée au message (et à l'historique).
+                        let avg = tab.files.rate.take().and_then(|r| r.average(Instant::now()));
+                        let res = match (res, avg) {
+                            (Ok(m), Some(v)) => Ok(format!("{m} · {}", lucarne::rate::fmt_speed(v))),
+                            (r, _) => r,
+                        };
                         let was_upload = tab.files.transfer.as_ref().is_some_and(|(l, _)| l.starts_with('↑'));
                         let was_download = tab.files.transfer.as_ref().is_some_and(|(l, _)| l.starts_with('↓'));
                         // Historique : envoi (avec MD5) ou récupération.
@@ -1891,6 +1969,9 @@ impl App {
                     if path.is_dir() {
                         return list_local(t, path);
                     }
+                    if t.local {
+                        return open_path(path);
+                    }
                     // Double-clic sur un fichier du PC : envoi dans le dossier courant de la cible.
                     return self.update(Msg::UploadPicked(vec![path]));
                 }
@@ -1945,28 +2026,8 @@ impl App {
             Msg::LocalBrowsed(None) => {}
             Msg::DownloadInto(names) => {
                 if let Some(t) = self.active_tab() {
-                    let entries: Vec<Entry> =
-                        t.files.entries.iter().filter(|e| names.contains(&e.name)).cloned().collect();
-                    let dirs = entries.iter().filter(|e| e.is_dir).count();
-                    let all: Vec<PendingDownload> = entries
-                        .into_iter()
-                        .filter(|e| !e.is_dir)
-                        .map(|e| PendingDownload { local: t.files.local_dir.join(&e.name), name: e.name, size: e.size })
-                        .collect();
-                    if all.is_empty() {
-                        t.files.status = "Récupération de dossiers pas encore gérée".into();
-                        return Task::none();
-                    }
-                    if dirs > 0 {
-                        t.files.status = format!("{dirs} dossier(s) ignoré(s) : pas encore géré");
-                    }
-                    let conflicts: Vec<String> =
-                        all.iter().filter(|p| p.local.exists()).map(|p| p.name.clone()).collect();
-                    if !conflicts.is_empty() {
-                        t.files.overwrite = Some(Overwrite { all, conflicts });
-                        return Task::none();
-                    }
-                    return start_downloads(t, all);
+                    let dir = t.files.local_dir.clone();
+                    return download_into(t, names, dir);
                 }
             }
             Msg::OverwriteAll => {
@@ -2216,6 +2277,9 @@ impl App {
             Msg::ToggleLog => {
                 let folder = self.store.prefs.log_folder();
                 if let Some(t) = self.active_tab() {
+                    if t.local {
+                        return Task::none();
+                    }
                     match stop_log(t) {
                         Some(p) => {
                             t.log_path = None;
@@ -2439,6 +2503,18 @@ impl App {
                 self.save_store();
             }
             Msg::PrefEditor(v) => self.store.prefs.editor = v,
+            Msg::PrefLocalShell(v) => self.store.prefs.local_shell = v,
+            Msg::PrefBrowseShell => {
+                return Task::perform(
+                    async { rfd::AsyncFileDialog::new().set_title("Shell du terminal local").pick_file().await.map(|h| h.path().to_path_buf()) },
+                    Msg::PrefShellPicked,
+                );
+            }
+            Msg::PrefShellPicked(p) => {
+                if let Some(p) = p {
+                    self.store.prefs.local_shell = p.display().to_string();
+                }
+            }
             Msg::PrefBrowseEditor => {
                 return Task::perform(
                     async { rfd::AsyncFileDialog::new().set_title("Éditeur de texte").pick_file().await.map(|h| h.path().to_path_buf()) },
@@ -2753,6 +2829,34 @@ fn open_shell(tab: &mut Tab) -> Task<Msg> {
     )
 }
 
+/// Lance le shell du PC dans l'onglet (PTY local : ConPTY sous Windows).
+fn start_local_shell(tab: &mut Tab, term_id: u64, prefs: &session::Prefs, snippets: &[lucarne::snippets::Snippet]) -> Task<Msg> {
+    let (program, args) = local::shell_command(&prefs.local_shell);
+    let mut settings = term_settings(prefs.term_font);
+    settings.backend = iced_term::settings::BackendSettings {
+        program: program.clone(),
+        args,
+        env: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")].into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+        working_directory: Some(tab.files.local_dir.clone()),
+    };
+    match iced_term::Terminal::new(term_id, settings) {
+        Ok(mut term) => {
+            term.handle(iced_term::Command::SetPassKeys(pass_keys(snippets, &tab.session)));
+            let focus = iced_term::TerminalView::focus(term.widget_id().clone());
+            // Onglet local : `host` porte le nom du shell (affiché au-dessus du terminal).
+            tab.session.host = local::shell_name(&program);
+            tab.term = Some(term);
+            tab.shell_ended = false;
+            tab.line.reset();
+            focus
+        }
+        Err(e) => {
+            tab.files.status = format!("Erreur : impossible de lancer {program} : {e}");
+            Task::none()
+        }
+    }
+}
+
 fn list(tab: &mut Tab, dir: String) -> Task<Msg> {
     let Some(r) = tab.files.remote() else { return Task::none() };
     let id = tab.id;
@@ -2764,6 +2868,28 @@ fn list_local(tab: &Tab, dir: PathBuf) -> Task<Msg> {
     Task::perform(local::list(dir), move |r| Msg::LocalListed(id, r))
 }
 
+/// Récupère des éléments du dossier courant de la cible vers `dir` sur le
+/// PC (dossiers compris), en demandant avant d'écraser.
+fn download_into(tab: &mut Tab, names: Vec<String>, dir: PathBuf) -> Task<Msg> {
+    let all: Vec<PendingDownload> = tab
+        .files
+        .entries
+        .iter()
+        .filter(|e| names.contains(&e.name))
+        .map(|e| PendingDownload { local: dir.join(&e.name), name: e.name.clone(), size: e.size, is_dir: e.is_dir })
+        .collect();
+    if all.is_empty() {
+        tab.files.status = "Rien à récupérer".into();
+        return Task::none();
+    }
+    let conflicts: Vec<String> = all.iter().filter(|p| p.local.exists()).map(|p| p.name.clone()).collect();
+    if !conflicts.is_empty() {
+        tab.files.overwrite = Some(Overwrite { all, conflicts });
+        return Task::none();
+    }
+    start_downloads(tab, all)
+}
+
 fn start_downloads(tab: &mut Tab, items: Vec<PendingDownload>) -> Task<Msg> {
     let Some(r) = tab.files.remote() else { return Task::none() };
     if tab.files.transfer.is_some() {
@@ -2772,15 +2898,18 @@ fn start_downloads(tab: &mut Tab, items: Vec<PendingDownload>) -> Task<Msg> {
     }
     let id = tab.id;
     let label = match items.as_slice() {
+        [one] if one.is_dir => format!("↓ {}/", one.name),
         [one] => format!("↓ {}", one.name),
-        _ => format!("↓ {} fichiers", items.len()),
+        _ => format!("↓ {} éléments", items.len()),
     };
     tab.files.transfer = Some((label, 0.0));
     tab.files.current_download = Some(Pending::Download(items.clone()));
-    let list: Vec<(String, u64, PathBuf)> =
-        items.into_iter().map(|p| (remote::join(&tab.files.cwd, &p.name), p.size, p.local)).collect();
+    let list: Vec<remote::Fetch> = items
+        .into_iter()
+        .map(|p| remote::Fetch { remote: remote::join(&tab.files.cwd, &p.name), local: p.local, size: p.size, is_dir: p.is_dir })
+        .collect();
     let sudo = sudo_for(tab);
-    Task::run(remote::download_many(r, list, sudo), move |x| Msg::Transfer(id, x))
+    Task::run(remote::download_items(r, list, sudo), move |x| Msg::Transfer(id, x))
 }
 
 /// Date de modification + taille, pour détecter un enregistrement.
@@ -2913,9 +3042,8 @@ fn run_pending(tab: &mut Tab, p: Pending) -> Task<Msg> {
 /// temporaire, puis glisser natif du système.
 fn start_drag_out(tab: &mut Tab, names: Vec<String>) -> Task<Msg> {
     let Some(r) = tab.files.remote() else { return Task::none() };
-    let files: Vec<Entry> = tab.files.entries.iter().filter(|e| names.contains(&e.name) && !e.is_dir).cloned().collect();
-    if files.is_empty() {
-        tab.files.status = "Glisser un dossier vers le PC n'est pas encore géré".into();
+    let picked: Vec<Entry> = tab.files.entries.iter().filter(|e| names.contains(&e.name)).cloned().collect();
+    if picked.is_empty() {
         return Task::none();
     }
     let dir = std::env::temp_dir().join("lucarne").join(tab.id.to_string());
@@ -2923,14 +3051,23 @@ fn start_drag_out(tab: &mut Tab, names: Vec<String>) -> Task<Msg> {
         tab.files.status = format!("Erreur : dossier temporaire : {err}");
         return Task::none();
     }
-    let items: Vec<(String, u64, PathBuf)> =
-        files.iter().map(|e| (remote::join(&tab.files.cwd, &e.name), e.size, dir.join(&e.name))).collect();
-    let targets: Vec<PathBuf> = items.iter().map(|i| i.2.clone()).collect();
-    tab.files.drag_out = Some(DragOut { count: files.len(), released: false });
-    tab.files.transfer = Some((format!("⇢ {} fichier(s)", files.len()), 0.0));
+    let items: Vec<remote::Fetch> = picked
+        .iter()
+        .map(|e| {
+            let local = dir.join(&e.name);
+            // Copie d'un glisser précédent : on repart d'un dossier vide.
+            if e.is_dir {
+                let _ = std::fs::remove_dir_all(&local);
+            }
+            remote::Fetch { remote: remote::join(&tab.files.cwd, &e.name), local, size: e.size, is_dir: e.is_dir }
+        })
+        .collect();
+    let targets: Vec<PathBuf> = items.iter().map(|i| i.local.clone()).collect();
+    tab.files.drag_out = Some(DragOut { count: picked.len(), released: false });
+    tab.files.transfer = Some((format!("⇢ {} élément(s)", picked.len()), 0.0));
     let id = tab.id;
     let sudo = sudo_for(tab);
-    Task::run(remote::download_many(r, items, sudo), move |x| match x {
+    Task::run(remote::download_items(r, items, sudo), move |x| match x {
         Transfer::Finished(Ok(_)) => Msg::DragOutReady(id, Ok(targets.clone())),
         Transfer::Finished(Err(err)) => Msg::DragOutReady(id, Err(err)),
         progress => Msg::Transfer(id, progress),
@@ -3671,4 +3808,86 @@ mod tests {
         );
     }
 
+    // ------------------------------------------------------------ dossiers, débit, terminal local
+
+    #[test]
+    fn recuperer_des_dossiers_demande_avant_de_fusionner() {
+        let mut a = app();
+        let id = add_session(&mut a, AuthMethod::Key, "k");
+        let _ = a.update(Msg::Connect(id));
+        let pc = std::env::temp_dir().join(format!("lucarne-ui-dl-{}", std::process::id()));
+        std::fs::create_dir_all(pc.join("projet")).unwrap();
+        let f = &mut a.tabs[0].files;
+        f.local_dir = pc;
+        f.entries = ["projet", "neuf"].iter().map(|n| Entry { name: n.to_string(), is_dir: true, ..Default::default() }).collect();
+        let _ = a.update(Msg::DownloadInto(vec!["projet".into(), "neuf".into()]));
+        let o = a.tabs[0].files.overwrite.as_ref().expect("confirmation avant de fusionner dans un dossier existant");
+        assert_eq!(o.conflicts, vec!["projet"]);
+        assert!(o.all.len() == 2 && o.all.iter().all(|p| p.is_dir));
+    }
+
+    #[test]
+    fn debit_suivi_pendant_le_transfert_puis_efface() {
+        let mut a = app();
+        let id = add_session(&mut a, AuthMethod::Key, "k");
+        let _ = a.update(Msg::Connect(id));
+        let tab = a.tabs[0].id;
+        a.tabs[0].files.transfer = Some(("↓ projet/".into(), 0.0));
+        let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 1000, total: 4000 }));
+        let f = &a.tabs[0].files;
+        assert_eq!(f.transfer.as_ref().unwrap().1, 0.25);
+        assert_eq!(f.rate.as_ref().unwrap().label, "↓ projet/");
+        // Un autre transfert repart de zéro.
+        a.tabs[0].files.transfer = Some(("↑ b".into(), 0.0));
+        let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 10, total: 100 }));
+        assert_eq!(a.tabs[0].files.rate.as_ref().unwrap().label, "↑ b");
+        let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("b envoyé".into()))));
+        let f = &a.tabs[0].files;
+        assert!(f.rate.is_none() && f.transfer.is_none());
+        assert_eq!(f.status, "b envoyé", "trop court pour afficher une vitesse moyenne");
+    }
+
+    #[test]
+    fn terminal_local_sans_connexion() {
+        let mut a = app();
+        let _ = a.update(Msg::OpenLocalTerm);
+        let t = &a.tabs[0];
+        assert!(t.local && t.term.is_some(), "shell local lancé : {}", t.files.status);
+        assert!(!t.session.host.is_empty(), "nom du shell affiché");
+        assert!(!t.broadcast_on, "hors diffusion");
+        let _ = a.update(Msg::ToggleLog);
+        assert!(a.tabs[0].log_path.is_none(), "pas de journal pour le terminal local");
+        let _ = a.update(Msg::Shortcut(Shortcut::LocalTerminal));
+        assert_eq!(a.tabs.len(), 2);
+        assert_eq!(crate::view::tab_label_for_tests(&a.tabs, 1), "Ce PC (2)");
+        let _ = a.update(Msg::Tick);
+        assert!(matches!(a.tabs[0].files.conn, Conn::NeedSecret), "jamais de reconnexion");
+        let _ = a.update(Msg::CloseTab(1));
+        let _ = a.update(Msg::CloseTab(0));
+        assert!(a.tabs.is_empty());
+    }
+
+    #[test]
+    fn ctrl_maj_l_reserve() {
+        let m = Modifiers::CTRL | Modifiers::SHIFT;
+        assert_eq!(shortcut(&key("L"), m, true), Some(Shortcut::LocalTerminal), "marche aussi depuis le terminal");
+    }
+
+    #[test]
+    fn vue_construite_dans_les_nouveaux_etats() {
+        let mut a = app();
+        let _ = a.view();
+        let _ = a.update(Msg::OpenLocalTerm);
+        let _ = a.view();
+        let id = add_session(&mut a, AuthMethod::Key, "k");
+        let _ = a.update(Msg::Connect(id));
+        let tab = a.tabs[1].id;
+        a.tabs[1].files.transfer = Some(("↓ un dossier au nom vraiment très très long/".into(), 0.0));
+        let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 1, total: 10 }));
+        let _ = a.view();
+        let _ = a.update(Msg::ToggleBroadcast);
+        let _ = a.view();
+        let _ = a.update(Msg::OpenPrefs);
+        let _ = a.view();
+    }
 }

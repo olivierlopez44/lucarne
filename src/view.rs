@@ -34,6 +34,20 @@ impl App {
             self.view_snippets()
         } else if let Some(s) = &self.editor {
             view_editor(s, self.store.groups(), &self.key_assist, self.store.sessions.iter().all(|x| x.id != s.id))
+        } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.local) {
+            let f = &tab.files;
+            let dragging_from = self.dnd.as_ref().filter(|d| d.active).map(|d| d.src);
+            row![
+                container(view_local(f, dragging_from, self.hover_pane, false, layout, layout.files_width >= 360.0))
+                    .padding(Padding { top: 16.0, left: 16.0, right: 16.0, bottom: 12.0 })
+                    .width(layout.files_width)
+                    .height(Length::Fill)
+                    .style(st::bg(st::c().bg)),
+                splitter(Split::Files, self.drag),
+                view_terminal(tab, false, false, self.snippet_bar(tab), self.snippet_confirm_banner()),
+            ]
+            .height(Length::Fill)
+            .into()
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             row![
                 container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout))
@@ -365,7 +379,7 @@ impl App {
         for (i, t) in self.tabs.iter().enumerate() {
             let active = self.active == Some(i) && self.editor.is_none();
             let mut chip = row![].spacing(8).align_y(Alignment::Center);
-            if self.broadcast {
+            if self.broadcast && !t.local {
                 chip = chip.push(hint(
                     button(
                         container(icon(if t.broadcast_on { ic::CHECK } else { ' ' }).size(10).color(st::c().on_accent))
@@ -380,7 +394,11 @@ impl App {
                 ));
             }
             chip = chip
-                .push(container(Space::new().width(6).height(6)).style(st::dot(conn_color(&t.files.conn))))
+                .push(if t.local {
+                    Element::from(icon(ic::LAPTOP).size(11).color(st::c().accent))
+                } else {
+                    container(Space::new().width(6).height(6)).style(st::dot(conn_color(&t.files.conn))).into()
+                })
                 .push(text(crate::fit::end(&tab_label(&self.tabs, i), crate::fit::Face::Ui, 12.5, 170.0)).size(12.5).wrapping(Wrapping::None));
             if t.log_path.is_some() {
                 chip = chip.push(hint(text("REC").size(9.5).font(st::UI_SEMI).color(st::c().danger), "Journal en cours"));
@@ -408,12 +426,20 @@ impl App {
             .on_press_maybe((self.tabs.len() > 1 || self.broadcast).then_some(Msg::ToggleBroadcast)),
             "Taper la même chose dans plusieurs cibles",
         );
+        let local = hint(
+            button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(12)].spacing(6).align_y(Alignment::Center))
+                .style(st::ghost)
+                .padding([5, 10])
+                .on_press(Msg::OpenLocalTerm),
+            "Un shell sur ce PC (PowerShell…) · Ctrl+Maj+L",
+        );
         container(
             row![
                 container(scrollable(r).direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(2).scroller_width(2),
                 )))
                 .width(Length::Fill),
+                local,
                 bc,
             ]
             .spacing(8)
@@ -944,10 +970,17 @@ fn empty_state<'a>() -> Element<'a, Msg> {
             container(icon(ic::TERMINAL).size(22).color(st::c().accent)).padding(14).style(st::notice(st::c().accent)),
             text("Aucune connexion").size(16).font(st::UI_SEMI),
             text("Choisis une session dans la liste, ou crée-en une nouvelle.").size(13).color(st::c().muted),
-            button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8))
-                .style(st::primary)
-                .padding([8, 14])
-                .on_press(Msg::NewSession),
+            row![
+                button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8))
+                    .style(st::primary)
+                    .padding([8, 14])
+                    .on_press(Msg::NewSession),
+                button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(13)].spacing(8))
+                    .style(st::outline)
+                    .padding([8, 14])
+                    .on_press(Msg::OpenLocalTerm),
+            ]
+            .spacing(8),
         ]
         .spacing(12)
         .align_x(Alignment::Center),
@@ -990,7 +1023,7 @@ fn view_terminal<'a>(
             .style(st::banner(st::c().star))
             .into(),
         ),
-        Conn::Ready(_) if tab.shell_ended => Some(
+        _ if tab.shell_ended && (tab.local || matches!(tab.files.conn, Conn::Ready(_))) => Some(
             container(
                 row![
                     text("Le shell s'est terminé.").size(12.5).width(Length::Fill),
@@ -1055,8 +1088,32 @@ fn view_terminal<'a>(
     };
 
     let rec = tab.log_path.is_some();
+    let caption = if tab.local { format!("Terminal local · {}", tab.session.host) } else { "Terminal".into() };
+    let log_btn: Element<Msg> = if tab.local {
+        Space::new().into()
+    } else {
+        row![
+            hint(
+                button(
+                    row![
+                        icon(ic::REC).size(13).color(if rec { st::c().danger } else { st::c().muted }),
+                        text(if rec { "Arrêter le journal" } else { "Journal" }).size(11.5),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .style(st::ghost)
+                .padding([4, 8])
+                .on_press(Msg::ToggleLog),
+                "Enregistrer tout ce qui s'affiche, horodaté, dans un fichier texte",
+            ),
+            hint(button(icon(ic::FOLDER_OPEN).size(13)).style(st::ghost).padding(5).on_press(Msg::OpenLogDir), "Dossier des journaux"),
+        ]
+        .spacing(4)
+        .into()
+    };
     let toolbar = row![
-        st::caption("Terminal"),
+        st::caption(&caption),
         if rec {
             Element::from(
                 row![icon(ic::REC).size(11).color(st::c().danger), text("journal en cours").size(11).color(st::c().danger)]
@@ -1067,21 +1124,7 @@ fn view_terminal<'a>(
             Space::new().into()
         },
         Space::new().width(Length::Fill),
-        hint(
-            button(
-                row![
-                    icon(ic::REC).size(13).color(if rec { st::c().danger } else { st::c().muted }),
-                    text(if rec { "Arrêter le journal" } else { "Journal" }).size(11.5),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .style(st::ghost)
-            .padding([4, 8])
-            .on_press(Msg::ToggleLog),
-            "Enregistrer tout ce qui s'affiche, horodaté, dans un fichier texte",
-        ),
-        hint(button(icon(ic::FOLDER_OPEN).size(13)).style(st::ghost).padding(5).on_press(Msg::OpenLogDir), "Dossier des journaux"),
+        log_btn,
         hint(button(icon(ic::ERASER).size(13)).style(st::ghost).padding(5).on_press(Msg::TermClear), "Tout effacer (écran + historique)"),
     ]
     .spacing(4)
@@ -1206,12 +1249,17 @@ fn view_files<'a>(
 
     if let Some((label, p)) = &f.transfer {
         let more = if f.queue.is_empty() { String::new() } else { format!("  +{} en attente", f.queue.len()) };
+        // Vitesse (moyenne glissante) et temps restant.
+        let rate = f.rate.as_ref().filter(|r| r.label == *label);
+        let speed = rate.and_then(|r| r.speed()).map(|v| format!(" · {}", lucarne::rate::fmt_speed(v))).unwrap_or_default();
+        let eta = rate.and_then(|r| r.eta()).filter(|d| d.as_secs() >= 2).map(|d| format!(" · reste {}", lucarne::rate::fmt_eta(d))).unwrap_or_default();
         col = col.push(
             column![
                 row![
-                    text(label).size(12).width(Length::Fill),
-                    text(format!("{:.0} %{more}", p * 100.0)).size(11.5).font(st::MONO).color(st::c().muted),
-                ],
+                    text(crate::fit::end(label, crate::fit::Face::Ui, 12.0, 150.0)).size(12).wrapping(Wrapping::None).width(Length::Fill),
+                    text(format!("{:.0} %{speed}{eta}{more}", p * 100.0)).size(11.5).font(st::MONO).color(st::c().muted).wrapping(Wrapping::None),
+                ]
+                .spacing(8),
                 progress_bar(0.0..=1.0, *p).girth(3).style(st::progress),
             ]
             .spacing(6),
@@ -1462,7 +1510,6 @@ fn view_browser<'a>(
     let sel = !f.selected.is_empty();
     let one = f.selected_entry();
     let one_file = one.is_some_and(|e| !e.is_dir);
-    let any_file = f.entries.iter().any(|e| !e.is_dir && f.selected.contains(&e.name));
 
     let path_bar = container(
         row![
@@ -1487,10 +1534,10 @@ fn view_browser<'a>(
         tool(
             ic::DOWNLOAD,
             if show_local { "Récupérer dans le dossier PC du bas" } else { "Récupérer sur le PC…" },
-            if show_local {
-                any_file.then(|| Msg::DownloadInto(f.selected.clone()))
-            } else {
-                one_file.then_some(Msg::Download)
+            match (sel, show_local) {
+                (false, _) => None,
+                (true, true) => Some(Msg::DownloadInto(f.selected.clone())),
+                (true, false) => Some(Msg::Download),
             },
         ),
         tool(ic::EDIT, "Modifier sur le PC (renvoi auto à l'enregistrement)", one_file.then_some(Msg::EditRemote)),
@@ -1778,15 +1825,18 @@ fn menu_sep<'a>() -> Element<'a, Msg> {
 fn remote_menu(f: &Files, show_local: bool) -> Element<'_, Msg> {
     let n = f.selected.len();
     let one = f.selected_entry();
-    let files: Vec<String> = f.entries.iter().filter(|e| !e.is_dir && f.selected.contains(&e.name)).map(|e| e.name.clone()).collect();
     let mut col = column![].spacing(2);
     if let Some(e) = one.filter(|e| e.is_dir) {
         col = col.push(menu_item(ic::FOLDER_OPEN, "Ouvrir".into(), "Double-clic", Some(Msg::Open(e.name.clone()))));
     }
-    if !files.is_empty() {
-        let label = if files.len() == 1 { "Récupérer dans le PC".to_string() } else { format!("Récupérer {} fichiers", files.len()) };
-        let msg = if show_local { Msg::DownloadInto(files.clone()) } else { Msg::Download };
-        col = col.push(menu_item(ic::DOWNLOAD, label, "", (show_local || files.len() == 1).then_some(msg)));
+    if n > 0 {
+        let label = match one {
+            Some(e) if e.is_dir => "Récupérer le dossier dans le PC".to_string(),
+            Some(_) => "Récupérer dans le PC".to_string(),
+            None => format!("Récupérer {n} éléments"),
+        };
+        let msg = if show_local { Msg::DownloadInto(f.selected.clone()) } else { Msg::Download };
+        col = col.push(menu_item(ic::DOWNLOAD, label, "", Some(msg)));
     }
     if one.is_some_and(|e| !e.is_dir) {
         col = col.push(menu_item(ic::EDIT, "Modifier sur le PC".into(), "", Some(Msg::EditRemote)));
@@ -2137,6 +2187,23 @@ fn view_prefs(p: &crate::session::Prefs) -> Element<'_, Msg> {
                 .color(st::c().faint),
         ]
         .spacing(6),
+        column![
+            text("Shell du terminal local (Ctrl+Maj+L)").size(11.5).font(st::UI_MEDIUM).color(st::c().muted),
+            row![
+                text_input(&lucarne::local::shell_command("").0, &p.local_shell)
+                    .on_input(Msg::PrefLocalShell)
+                    .font(st::MONO)
+                    .size(12)
+                    .padding([8, 10])
+                    .style(st::input),
+                button(text("Parcourir").size(12.5)).style(st::outline).padding([8, 12]).on_press(Msg::PrefBrowseShell),
+            ]
+            .spacing(8),
+            text("Vide : PowerShell 7 s'il est installé, sinon Windows PowerShell. Exemples : cmd.exe, wsl.exe, \"C:\\Program Files\\Git\\bin\\bash.exe\" --login -i. Pris en compte au prochain terminal ouvert.")
+                .size(11)
+                .color(st::c().faint),
+        ]
+        .spacing(6),
         pref_row(
             "Thème",
             row![
@@ -2241,6 +2308,7 @@ fn stepper<'a>(value: String, minus: Msg, plus: Msg, reset: Msg, keys: &'static 
 fn view_about<'a>() -> Element<'a, Msg> {
     let keys: &[(&str, &str)] = &[
         ("Ctrl+T  /  Ctrl+Maj+T", "Nouvelle session"),
+        ("Ctrl+Maj+L", "Terminal local (shell du PC)"),
         ("Ctrl+W  /  Ctrl+Maj+W", "Fermer l'onglet"),
         ("Ctrl+Tab  /  Ctrl+Maj+Tab", "Onglet suivant / précédent"),
         ("Ctrl+F  /  Ctrl+Maj+F", "Rechercher une session"),

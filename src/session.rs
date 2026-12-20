@@ -189,6 +189,9 @@ pub struct Prefs {
     /// Barre de performances de la cible sous le terminal.
     #[serde(default = "yes")]
     pub monitor: bool,
+    /// Shell du terminal local (vide = PowerShell / $SHELL).
+    #[serde(default)]
+    pub local_shell: String,
 }
 
 fn one() -> f32 {
@@ -200,7 +203,7 @@ fn term_font() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { editor: String::new(), light: false, ui_scale: 1.0, term_font: 13.0, log_auto: false, log_dir: String::new(), monitor: true }
+        Self { editor: String::new(), light: false, ui_scale: 1.0, term_font: 13.0, log_auto: false, log_dir: String::new(), monitor: true, local_shell: String::new() }
     }
 }
 

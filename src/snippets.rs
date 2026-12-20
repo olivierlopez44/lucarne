@@ -200,8 +200,8 @@ pub struct KeySpec {
     pub shift: bool,
 }
 
-/// Lettres réservées par Lucarne avec Ctrl+Maj (onglets, recherche, copier/coller).
-const RESERVED_CTRL_SHIFT: &[char] = &['t', 'w', 'f', 'c', 'v'];
+/// Lettres réservées par Lucarne avec Ctrl+Maj (onglets, recherche, terminal local, copier/coller).
+const RESERVED_CTRL_SHIFT: &[char] = &['t', 'w', 'f', 'l', 'c', 'v'];
 
 impl KeySpec {
     /// Lit « F9 », « Maj+F5 », « Ctrl+Alt+F2 », « Alt+R », « Ctrl+Maj+K ».

@@ -6,6 +6,7 @@ pub mod history;
 pub mod local;
 pub mod log;
 pub mod monitor;
+pub mod rate;
 pub mod remote;
 pub mod session;
 pub mod snippets;
