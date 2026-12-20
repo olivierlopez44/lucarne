@@ -75,7 +75,15 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-packager
-      - run: cargo packager --release --formats deb,appimage
+      # Contournement : cargo-packager met en cache AppRun avec le mode 0744, que
+      # appimagetool refuse désormais. Si l'AppImage échoue, on corrige le mode du
+      # fichier en cache et on relance (seule l'AppImage est refaite).
+      - run: |
+          cargo packager --release --formats deb
+          cargo packager --release --formats appimage || {
+            chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-*
+            cargo packager --release --formats appimage
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Lucarne-linux
