@@ -142,7 +142,25 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-Une **Release** GitHub est créée avec `lucarne-v0.1.0-windows.exe` et `lucarne-v0.1.0-linux`.
+Une **Release** GitHub est créée avec :
+
+- `lucarne_0.1.0_x64-setup.exe` : installeur Windows (pour l'utilisateur courant, sans droits admin, raccourci dans le menu Démarrer, désinstallation depuis « Programmes installés ») ;
+- `lucarne-v0.1.0-windows-portable.exe` : le même programme sans installation ;
+- `lucarne_0.1.0_amd64.deb`, l'AppImage et `lucarne-v0.1.0-linux` pour Linux.
+
+Le numéro de version des installeurs vient de `version` dans `Cargo.toml` : le mettre à jour avant de poser le tag.
+
+### Installeurs (cargo-packager)
+
+La configuration est dans `Cargo.toml` (`[package.metadata.packager]`). En local :
+
+```
+cargo install cargo-packager --locked
+cargo packager --release --formats nsis            # Windows → target/packager/*-setup.exe
+cargo packager --release --formats deb,appimage    # Linux
+```
+
+L'installeur Windows ne touche pas aux sessions (`%APPDATA%\lucarne`) ; à la désinstallation, une case (décochée par défaut) permet de les effacer. L'icône de l'exe vient de `assets/icon.ico`, intégrée par `build.rs`.
 
 ### Exécutable Windows par la CI GitLab
 
