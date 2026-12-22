@@ -138,8 +138,8 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         ("Ctrl+W  /  Ctrl+Maj+W", "Fermer l'onglet"),
         ("Ctrl+Tab  /  Ctrl+Maj+Tab", "Onglet suivant / précédent"),
         ("Ctrl+F  /  Ctrl+Maj+F", "Rechercher une session"),
-        ("F2", "Renommer"),
-        ("Suppr", "Supprimer la sélection"),
+        ("F2", "Renommer (cible)"),
+        ("Suppr", "Supprimer la sélection (cible)"),
         ("F5", "Actualiser les deux panneaux"),
         ("Ctrl+A", "Tout sélectionner (dernier panneau cliqué)"),
         ("Ctrl+clic  /  Maj+clic", "Sélection multiple / plage"),
@@ -167,14 +167,14 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         ]
         .spacing(14)
         .align_y(Alignment::Center),
-        text("Terminal SSH et explorateur de fichiers pour cibles embarquées sans SFTP : une seule connexion, BusyBox suffit.")
+        text("Terminal SSH et série, et explorateur de fichiers pour cibles embarquées sans SFTP : une seule connexion, BusyBox suffit.")
             .size(12.5)
             .color(st::c().muted),
         st::caption("Raccourcis clavier"),
         list,
         text("Dans le terminal, Ctrl+T, Ctrl+W, Ctrl+F et Suppr restent au shell : utilise alors les variantes avec Maj.").size(11).color(st::c().faint),
         st::caption("Composants libres"),
-        text("iced · iced_term / Alacritty (MIT) · russh (Apache-2.0) · Inter, JetBrains Mono (OFL) · Lucide (ISC)").size(11.5).color(st::c().muted),
+        text("iced · iced_term / Alacritty (MIT) · russh (Apache-2.0) · serialport (MPL-2.0) · Inter, JetBrains Mono (OFL) · Lucide (ISC)").size(11.5).color(st::c().muted),
         row![
             button(row![icon(ic::FOLDER_OPEN).size(13), text("Dossier de configuration").size(12.5)].spacing(6)).style(st::outline).padding([6, 12]).on_press(Msg::OpenConfigDir),
             button(row![icon(ic::REC).size(13), text("Dossier des journaux").size(12.5)].spacing(6)).style(st::outline).padding([6, 12]).on_press(Msg::OpenLogDir),

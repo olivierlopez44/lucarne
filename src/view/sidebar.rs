@@ -33,7 +33,7 @@ impl App {
             }
             let tip: Element<Msg> = column![
                 text(s.label()).size(12).font(st::UI_MEDIUM),
-                text(format!("{}@{}:{}", s.user, s.host, s.port)).size(11).font(st::MONO).color(st::c().muted),
+                text(s.address()).size(11).font(st::MONO).color(st::c().muted),
             ]
             .spacing(2)
             .into();
@@ -185,6 +185,7 @@ impl App {
         let items = [
             b(if light { ic::MOON } else { ic::SUN }, Msg::ToggleTheme, if light { "Thème sombre" } else { "Thème clair" }),
             b(ic::ZAP, Msg::OpenSnippets(None), "Commandes favorites"),
+            b(ic::KEY, Msg::Ssh(crate::app::SshMsg::Open(crate::app::SshPage::Known)), "Dossier .ssh : hôtes connus et config"),
             b(ic::HISTORY, Msg::OpenHistory, "Historique des transferts"),
             b(ic::SETTINGS, Msg::OpenPrefs, "Préférences"),
             b(ic::INFO, Msg::OpenAbout, "À propos et raccourcis"),
@@ -202,7 +203,7 @@ impl App {
         let confirm = self.confirm_delete_session == Some(s.id);
         let hovered = self.hovered_session == Some(s.id) || confirm;
 
-        let leading = container(icon(ic::SERVER).size(14).color(if open { st::c().accent } else { st::c().muted }))
+        let leading = container(icon(if s.serial.is_some() { ic::CPU } else { ic::SERVER }).size(14).color(if open { st::c().accent } else { st::c().muted }))
             .padding(7)
             .style(st::bg(if open { st::alpha(st::c().accent, 0.12) } else { st::c().surface }));
 
@@ -211,7 +212,7 @@ impl App {
         // et, au survol, les boutons d'action.
         let room = self.store.layout.sidebar_width - 12.0 - 28.0 - 10.0 - 24.0 - if hovered { 5.0 * 24.0 } else { 0.0 };
         let name = crate::fit::end(&s.label(), crate::fit::Face::Ui, 13.0, room);
-        let addr = crate::fit::middle(&format!("{}@{}:{}", s.user, s.host, s.port), crate::fit::Face::Mono, 11.0, room, 6);
+        let addr = crate::fit::middle(&s.address(), crate::fit::Face::Mono, 11.0, room, 6);
         let body = column![
             one_line(text(name).size(13).font(st::UI_MEDIUM)),
             one_line(text(addr).size(11).font(st::MONO).color(st::c().faint)),
@@ -261,7 +262,7 @@ impl App {
         for (i, t) in self.tabs.iter().enumerate() {
             let active = self.active == Some(i) && self.editor.is_none();
             let mut chip = row![].spacing(8).align_y(Alignment::Center);
-            if self.broadcast && !t.local {
+            if self.broadcast && !t.local && t.serial.is_none() {
                 chip = chip.push(hint(
                     button(
                         container(icon(if t.broadcast_on { ic::CHECK } else { ' ' }).size(10).color(st::c().on_accent))

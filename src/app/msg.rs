@@ -36,6 +36,8 @@ pub(crate) enum Ed {
     Favorite(bool),
     FollowCd(bool),
     Jump(Option<u64>),
+    /// Réglages du port série ; aucun : session SSH.
+    Serial(Option<serial::Settings>),
     Save,
     Cancel,
 }
@@ -63,6 +65,10 @@ pub(crate) enum Msg {
     HoverSession(Option<u64>),
     Connect(u64),
     Editor(Ed),
+    /// Chercher les ports série du PC.
+    SerialScan,
+    SerialPorts(Vec<serial::Port>),
+    Ssh(SshMsg),
     Search(String),
     ToggleGroup(String),
     // Onglets
@@ -97,6 +103,9 @@ pub(crate) enum Msg {
     Connected(u64, Result<Arc<Remote>, ConnectError>),
     TrustHost,
     ReplaceHostKey,
+    SerialEvent(u64, serial::Event),
+    /// Libérer le port série (`true`) ou le reprendre.
+    SerialPause(bool),
     Tick,
     ReconnectNow,
     StopReconnect,

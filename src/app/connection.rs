@@ -63,6 +63,21 @@ pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
     }
 }
 
+/// Ouvre le port série de l'onglet. Le fil du port réessaie tout seul :
+/// `Conn::Lost` n'est ici qu'un affichage, d'où `in_flight` toujours vrai.
+pub(super) fn open_serial(tab: &mut Tab) -> Task<Msg> {
+    let Some(s) = tab.session.serial.clone() else { return Task::none() };
+    let (link, io, events) = serial::start(s);
+    tab.serial = Some(link);
+    tab.files.conn = Conn::Connecting;
+    let id = tab.id;
+    let events = iced::futures::stream::unfold(events, |mut rx| async { rx.recv().await.map(|e| (e, rx)) });
+    Task::batch([
+        Task::done(Msg::ShellOpened(id, Ok(ShellIo(Arc::new(Mutex::new(Some(io))))))),
+        Task::run(events, move |e| Msg::SerialEvent(id, e)),
+    ])
+}
+
 impl App {
     /// Connexion, clé d'hôte, surveillance et reconnexion.
     pub(super) fn update_connection(&mut self, msg: Msg) -> Task<Msg> {
@@ -143,6 +158,35 @@ impl App {
                         Ok(()) => return begin_connect(t),
                         Err(e) => t.files.status = format!("Erreur : known_hosts : {e}"),
                     }
+                }
+            }
+            Msg::SerialEvent(id, e) => {
+                let Some(i) = self.tab_index(id) else { return Task::none() };
+                let tab = &mut self.tabs[i];
+                // Port libéré entre-temps : ce message est périmé.
+                if tab.serial.as_ref().is_none_or(|l| l.paused()) {
+                    return Task::none();
+                }
+                match (e, &mut tab.files.conn) {
+                    (serial::Event::Open, c) => {
+                        if matches!(c, Conn::Lost { .. }) {
+                            tab.files.status = "Port série de nouveau ouvert".into();
+                        }
+                        *c = Conn::SerialOpen;
+                    }
+                    (serial::Event::Lost(why), Conn::Lost { attempts, last_error, .. }) => {
+                        *attempts += 1;
+                        *last_error = why;
+                    }
+                    (serial::Event::Lost(why), c) => *c = Conn::Lost { attempts: 1, last_try: Instant::now(), in_flight: true, last_error: why },
+                }
+            }
+            Msg::SerialPause(on) => {
+                if let Some(t) = self.active_tab()
+                    && let Some(l) = &t.serial
+                {
+                    l.pause(on);
+                    t.files.conn = if on { Conn::SerialFree } else { Conn::Connecting };
                 }
             }
             Msg::Tick => {

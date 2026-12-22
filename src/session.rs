@@ -54,6 +54,9 @@ pub struct Session {
     /// Session dont la machine sert de relais (`ProxyJump`).
     #[serde(default)]
     pub jump: Option<u64>,
+    /// Session sur un port série : les champs SSH ne servent pas.
+    #[serde(default)]
+    pub serial: Option<crate::serial::Settings>,
 }
 
 fn yes() -> bool {
@@ -105,6 +108,7 @@ impl Session {
             use_sudo: false,
             follow_cd: false,
             jump: None,
+            serial: None,
         }
     }
 
@@ -112,16 +116,32 @@ impl Session {
     pub fn matches(&self, q: &str) -> bool {
         let q = q.trim().to_lowercase();
         q.is_empty()
-            || [&self.label(), &self.host, &self.user, &self.group]
+            || [&self.label(), &self.host, &self.user, &self.group, self.serial.as_ref().map_or(&String::new(), |s| &s.port)]
                 .iter()
                 .any(|f| f.to_lowercase().contains(&q))
     }
 
     pub fn label(&self) -> String {
         if self.name.trim().is_empty() {
-            format!("{}@{}:{}", self.user, self.host, self.port)
+            self.address()
         } else {
             self.name.clone()
+        }
+    }
+
+    /// Où elle se connecte : `root@10.0.0.5:22`, ou `COM3 · 115200 8N1`.
+    pub fn address(&self) -> String {
+        match &self.serial {
+            Some(s) => s.to_string(),
+            None => format!("{}@{}:{}", self.user, self.host, self.port),
+        }
+    }
+
+    /// Assez remplie pour être enregistrée.
+    pub fn is_complete(&self) -> bool {
+        match &self.serial {
+            Some(s) => !s.port.trim().is_empty() && s.baud > 0,
+            None => !self.host.trim().is_empty() && self.port != 0,
         }
     }
 }
@@ -138,6 +158,9 @@ pub struct Layout {
     pub show_local: bool,
     #[serde(default = "default_local_height")]
     pub local_height: f32,
+    /// Hauteur de la fenêtre quand `local_height` a été réglée (0 = inconnue).
+    #[serde(default)]
+    pub local_window: f32,
     /// Groupes repliés dans la barre latérale.
     #[serde(default)]
     pub collapsed_groups: Vec<String>,
@@ -164,12 +187,27 @@ impl Default for Layout {
             compact: false,
             show_local: true,
             local_height: default_local_height(),
+            local_window: 0.0,
             collapsed_groups: vec![],
             remote_sort: Default::default(),
             remote_desc: false,
             local_sort: Default::default(),
             local_desc: false,
         }
+    }
+}
+
+impl Layout {
+    /// Hauteur du panneau PC dans une fenêtre haute de `window` : la même
+    /// proportion que lors du réglage, pour qu'une taille choisie en plein
+    /// écran n'écrase pas la cible dans une petite fenêtre.
+    pub fn local_height_in(&self, window: f32) -> f32 {
+        let h = if self.local_window > 0.0 {
+            self.local_height * window / self.local_window
+        } else {
+            self.local_height.min(window / 2.0)
+        };
+        h.clamp(140.0, (window - 300.0).max(140.0))
     }
 }
 
@@ -334,6 +372,7 @@ impl Store {
         let Some(id) = s.jump else { return Ok(None) };
         match self.sessions.iter().find(|r| r.id == id) {
             None => Err("La session relais n'existe plus : choisis-en une autre dans la fiche".into()),
+            Some(r) if r.serial.is_some() => Err(format!("Le relais {} est un port série", r.label())),
             Some(r) if r.jump.is_some() => Err(format!("Le relais {} passe lui-même par un relais : un seul est géré", r.label())),
             Some(r) => Ok(Some(r.clone())),
         }
@@ -442,11 +481,23 @@ mod tests {
     }
 
     #[test]
+    fn panneau_pc_proportionnel_a_la_fenetre() {
+        let mut l = Layout { local_height: 520.0, ..Default::default() };
+        assert_eq!(l.local_height_in(820.0), 410.0, "ancien réglage : la cible garde la moitié");
+        assert_eq!(l.local_height_in(1400.0), 520.0);
+        l.local_window = 1400.0;
+        assert_eq!(l.local_height_in(1400.0), 520.0, "fenêtre du réglage : inchangé");
+        assert!((l.local_height_in(700.0) - 260.0).abs() < 0.1);
+        assert_eq!(l.local_height_in(300.0), 140.0, "toute petite fenêtre");
+    }
+
+    #[test]
     fn aller_retour_toml() {
         let mut st = Store::default();
         let mut x = s(3, "Carte", true, "Banc");
         x.auth = AuthMethod::Password;
         x.use_sudo = true;
+        x.serial = Some(crate::serial::Settings { port: "COM3".into(), ..Default::default() });
         st.sessions.push(x.clone());
         st.prefs.editor = "code".into();
         st.layout.collapsed_groups = vec!["Labo".into()];

@@ -9,15 +9,17 @@ mod monitor;
 mod prefs;
 mod sidebar;
 mod snippets;
+mod ssh;
 mod terminal;
 
 use editor::view_editor;
 use files::{local_menu, remote_menu, view_files, view_local};
 use monitor::{mon_bar, mon_detail};
 use prefs::{view_about, view_prefs};
+use ssh::view_ssh;
 use terminal::view_terminal;
 
-use crate::app::{App, COMPACT_WIDTH, Conn, Dnd, Ed, EditChoice, Files, KeyAssist, Msg, Pane, Split, Tab};
+use crate::app::{App, COMPACT_WIDTH, Conn, Dnd, Ed, EditChoice, Files, Msg, Pane, Split, Tab};
 use lucarne::remote::{self, ConnectError, Entry, SortKey};
 use lucarne::session::{AuthMethod, Session};
 use crate::style::{self as st, ic, icon};
@@ -30,10 +32,10 @@ use iced::{Alignment, Color, Element, Length, Padding};
 /// Couleur du point d'état d'une connexion.
 fn conn_color(c: &Conn) -> Color {
     match c {
-        Conn::Ready(_) => st::c().success,
+        Conn::Ready(_) | Conn::SerialOpen => st::c().success,
         Conn::Failed(_) => st::c().danger,
         Conn::Lost { .. } | Conn::Connecting => st::c().star,
-        Conn::NeedSecret => st::c().faint,
+        Conn::NeedSecret | Conn::SerialFree => st::c().faint,
     }
 }
 
@@ -48,8 +50,10 @@ impl App {
             self.view_history()
         } else if self.snippets_open {
             self.view_snippets()
+        } else if let Some(s) = &self.ssh {
+            view_ssh(s)
         } else if let Some(s) = &self.editor {
-            view_editor(s, self.store.groups(), &self.store.sessions, &self.key_assist, self.store.sessions.iter().all(|x| x.id != s.id))
+            view_editor(self, s)
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.local) {
             let f = &tab.files;
             let dragging_from = self.dnd.as_ref().filter(|d| d.active).map(|d| d.src);
@@ -64,9 +68,12 @@ impl App {
             ]
             .height(Length::Fill)
             .into()
+        } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.serial.is_some()) {
+            // Port série : pas de fichiers, toute la largeur pour le terminal.
+            view_terminal(tab, false, false, self.snippet_bar(tab), self.snippet_confirm_banner())
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             row![
-                container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout))
+                container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout, self.window_size.height))
                     .width(layout.files_width)
                     .height(Length::Fill)
                     .style(st::bg(st::c().bg)),

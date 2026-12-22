@@ -14,6 +14,7 @@ mod ops;
 mod prefs;
 mod sessions;
 mod snippets;
+mod ssh;
 mod state;
 mod terminal;
 mod transfers;
@@ -23,9 +24,10 @@ mod tests;
 pub(crate) use keys::{Shortcut, search_id};
 pub(crate) use msg::*;
 pub(crate) use snippets::{SnippetForm, snippet_name_id};
+pub(crate) use ssh::*;
 pub(crate) use state::*;
 
-use connection::{begin_connect, mark_lost, session_params};
+use connection::{begin_connect, open_serial, mark_lost, session_params};
 use edit::{poll_edits, unsent_edits};
 use files::{list, list_local};
 use keys::pass_keys;
@@ -36,7 +38,7 @@ use transfers::{next_upload, run_transfer, start_downloads, start_drag_out};
 use crate::style;
 use iced::keyboard::Modifiers;
 use iced::{Event, Point, Size, Subscription, Task, event, window};
-use lucarne::{history, local, log as tlog, remote, session};
+use lucarne::{history, local, log as tlog, remote, serial, session};
 use remote::{Auth, ConnectError, ConnectParams, Denied, Entry, OpError, Remote, RemoteInput, Sudo, Transfer};
 use session::{AuthMethod, Session, Store};
 use std::collections::VecDeque;
@@ -86,8 +88,6 @@ pub(crate) struct App {
     pub(crate) snippet_confirm: Option<(u64, usize)>,
     pub(crate) cursor_remote: Point,
     pub(crate) cursor_local: Point,
-    /// Dernier panneau cliqué (cible des raccourcis F2, Suppr, Ctrl+A).
-    pub(crate) last_pane: Pane,
     /// Saisie diffusée à plusieurs onglets.
     pub(crate) broadcast: bool,
     pub(crate) broadcast_line: String,
@@ -95,6 +95,11 @@ pub(crate) struct App {
     pub(crate) key_assist: KeyAssist,
     /// Fermeture à confirmer (transfert en cours, édition non envoyée).
     pub(crate) closing: Option<Closing>,
+    /// Ports série présents (relevés à l'ouverture d'une fiche).
+    pub(crate) serial_ports: Vec<serial::Port>,
+    /// Écran « Dossier .ssh ».
+    pub(crate) ssh: Option<SshScreen>,
+    pub(crate) ssh_dir: PathBuf,
 }
 
 impl App {
@@ -142,11 +147,13 @@ impl App {
             snippet_confirm: None,
             cursor_remote: Point::ORIGIN,
             cursor_local: Point::ORIGIN,
-            last_pane: Pane::Remote,
             broadcast: false,
             broadcast_line: String::new(),
             key_assist: KeyAssist::default(),
             closing: None,
+            serial_ports: vec![],
+            ssh: None,
+            ssh_dir: std::env::home_dir().unwrap_or_default().join(".ssh"),
         }
     }
 
@@ -256,6 +263,7 @@ impl App {
         self.prefs_open = false;
         self.history_open = false;
         self.about_open = false;
+        self.ssh = None;
     }
 
     /// Ajoute des transferts à l'historique (fichier et liste affichée).
@@ -270,7 +278,7 @@ impl App {
     /// Aiguillage des messages vers le module de leur domaine.
     fn update_inner(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::NewSession | Msg::ImportSsh | Msg::DuplicateSession(..) | Msg::EditSession(..) | Msg::DeleteSession(..)
+            Msg::NewSession | Msg::SerialScan | Msg::SerialPorts(..) | Msg::ImportSsh | Msg::DuplicateSession(..) | Msg::EditSession(..) | Msg::DeleteSession(..)
             | Msg::HoverSession(..) | Msg::ToggleFavorite(..) | Msg::Search(..) | Msg::ToggleGroup(..)
             | Msg::Connect(..) | Msg::ConnectNew(..) | Msg::OpenLocalTerm | Msg::SelectTab(..) | Msg::CloseTab(..) | Msg::CloseWindow | Msg::CloseConfirm(..)
             | Msg::KeyAssistPw(..) | Msg::KeyAssistRun | Msg::KeyAssistDone(..) | Msg::OpenGroup(..) => self.update_sessions(msg),
@@ -283,7 +291,7 @@ impl App {
             | Msg::SnippetConfirm(..) => self.update_snippets(msg),
             Msg::MonTick | Msg::MonSample(..) | Msg::MonOpen(..) | Msg::MonSort(..) => self.update_monitor(msg),
             Msg::Secret(..) | Msg::RelaySecret(..) | Msg::ConnectFiles | Msg::Connected(..) | Msg::TrustHost | Msg::ReplaceHostKey
-            | Msg::Tick | Msg::ReconnectNow | Msg::StopReconnect => self.update_connection(msg),
+            | Msg::SerialEvent(..) | Msg::SerialPause(..) | Msg::Tick | Msg::ReconnectNow | Msg::StopReconnect => self.update_connection(msg),
             Msg::Listed(..) | Msg::HoverFile(..) | Msg::Open(..) | Msg::Up | Msg::Refresh | Msg::PathInput(..)
             | Msg::PathSubmit | Msg::RowPress(..) | Msg::PressMove(..) | Msg::CursorLeft | Msg::HoverPane(..)
             | Msg::MouseUp | Msg::LocalListed(..) | Msg::LocalOpen(..) | Msg::LocalHover(..) | Msg::LocalUp
@@ -314,6 +322,7 @@ impl App {
             | Msg::OpenPrefs | Msg::ClosePrefs | Msg::PrefEditor(..) | Msg::PrefLocalShell(..) | Msg::PrefBrowseShell
             | Msg::PrefShellPicked(..) | Msg::PrefBrowseEditor | Msg::PrefEditorPicked(..) => self.update_prefs(msg),
             Msg::Editor(ed) => self.update_editor(ed),
+            Msg::Ssh(m) => self.update_ssh(m),
             Msg::Shortcut(sc) => self.on_shortcut(sc),
             Msg::Noop => Task::none(),
         }

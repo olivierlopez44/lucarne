@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Relève les ports série du PC.
+fn scan_ports() -> Task<Msg> {
+    Task::perform(async { tokio::task::spawn_blocking(serial::ports).await.unwrap_or_default() }, Msg::SerialPorts)
+}
+
 impl App {
     pub(super) fn update_editor(&mut self, ed: Ed) -> Task<Msg> {
         let Some(s) = self.editor.as_mut() else { return Task::none() };
@@ -55,17 +60,34 @@ impl App {
             Ed::Favorite(v) => s.favorite = v,
             Ed::FollowCd(v) => s.follow_cd = v,
             Ed::Jump(v) => s.jump = v,
+            Ed::Serial(v) => {
+                let scan = v.is_some() && s.serial.is_none();
+                s.serial = v;
+                if scan {
+                    return scan_ports();
+                }
+            }
             Ed::Cancel => self.editor = None,
             Ed::Save => {
-                if s.host.trim().is_empty() || s.port == 0 {
+                if !s.is_complete() {
                     return Task::none();
                 }
                 let mut s = self.editor.take().unwrap();
                 s.group = s.group.trim().to_string();
+                if s.serial.is_some() {
+                    s.jump = None;
+                }
                 // Options qui s'appliquent tout de suite aux onglets ouverts.
                 for t in self.tabs.iter_mut().filter(|t| !t.local && t.session.id == s.id) {
                     t.session.follow_cd = s.follow_cd;
                     t.session.use_sudo = s.use_sudo;
+                    // Autre vitesse, autre port : l'onglet garde ce qu'il affiche.
+                    if let (Some(link), Some(new)) = (&t.serial, &s.serial)
+                        && t.session.serial.as_ref() != Some(new)
+                    {
+                        link.set(new.clone());
+                        t.session.serial = Some(new.clone());
+                    }
                 }
                 match self.store.sessions.iter_mut().find(|x| x.id == s.id) {
                     Some(existing) => *existing = s,
@@ -127,8 +149,10 @@ impl App {
                 self.close_screens();
                 self.editor = Some(Session::new(self.store.next_id()));
             }
+            Msg::SerialScan => return scan_ports(),
+            Msg::SerialPorts(v) => self.serial_ports = v,
             Msg::ImportSsh => {
-                let ssh = std::env::home_dir().unwrap_or_default().join(".ssh");
+                let ssh = self.ssh_dir.clone();
                 let text = match std::fs::read(ssh.join("config")) {
                     Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                     Err(e) => {
@@ -168,6 +192,9 @@ impl App {
                 self.close_screens();
                 self.key_assist = KeyAssist::default();
                 self.editor = self.store.sessions.iter().find(|s| s.id == id).cloned();
+                if self.editor.as_ref().is_some_and(|s| s.serial.is_some()) {
+                    return scan_ports();
+                }
             }
             Msg::DeleteSession(id) => {
                 if let Some(s) = self.store.sessions.iter().find(|s| s.jump == Some(id)) {
@@ -221,6 +248,12 @@ impl App {
                 let tab_id = self.new_id();
                 let relay = self.store.relay(&session);
                 let mut tab = Tab::remote(tab_id, session, relay);
+                if tab.session.serial.is_some() {
+                    let task = open_serial(&mut tab);
+                    self.tabs.push(tab);
+                    self.active = Some(self.tabs.len() - 1);
+                    return task;
+                }
                 // Un mot de passe à saisir (cible ou relais) : on attend.
                 let asks = |s: &Session| s.auth == AuthMethod::Password;
                 let connect = if !asks(&tab.session) && !tab.relay.iter().flatten().any(asks) {

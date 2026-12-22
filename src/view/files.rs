@@ -9,6 +9,7 @@ pub(super) fn view_files<'a>(
     dnd: Option<&'a Dnd>,
     hover_pane: Option<Pane>,
     layout: &'a lucarne::session::Layout,
+    window_height: f32,
 ) -> Element<'a, Msg> {
     let f = &tab.files;
     let show_date = layout.files_width >= 360.0;
@@ -21,6 +22,8 @@ pub(super) fn view_files<'a>(
         Conn::Failed(_) => "déconnecté".into(),
         Conn::NeedSecret => "en attente".into(),
         Conn::Lost { attempts, .. } => format!("reconnexion… ({attempts})"),
+        // Un onglet série n'a pas de panneau de fichiers.
+        Conn::SerialOpen | Conn::SerialFree => String::new(),
     };
     let header = column![
         text(s.label()).size(15).font(st::UI_SEMI),
@@ -28,7 +31,7 @@ pub(super) fn view_files<'a>(
             container(Space::new().width(6).height(6)).style(st::dot(conn_color(&f.conn))),
             text(state).size(11.5).color(st::c().muted),
             text("·").size(11.5).color(st::c().faint),
-            text(format!("{}@{}:{}", s.user, s.host, s.port)).size(11.5).font(st::MONO).color(st::c().faint),
+            text(s.address()).size(11.5).font(st::MONO).color(st::c().faint),
         ]
         .push(if s.use_sudo || tab.sudo_now {
             Element::from(hint(
@@ -53,6 +56,7 @@ pub(super) fn view_files<'a>(
         .into(),
         Conn::Connecting => container(text("Connexion en cours…").size(12.5).color(st::c().muted)).padding([12, 0]).into(),
         Conn::NeedSecret => secret_form(tab, None),
+        Conn::SerialOpen | Conn::SerialFree => Space::new().into(),
         Conn::Failed(ConnectError::UnknownHost { host, port, fingerprint, .. }) => host_key_form(host, *port, fingerprint, false),
         Conn::Failed(ConnectError::KeyChanged { host, port, fingerprint, .. }) => host_key_form(host, *port, fingerprint, true),
         Conn::Failed(ConnectError::Other(e)) => secret_form(tab, Some(e)),
@@ -109,17 +113,20 @@ pub(super) fn view_files<'a>(
         );
     }
 
-    let top = container(col).padding(Padding { top: 16.0, left: 16.0, right: 16.0, bottom: 10.0 }).height(Length::Fill);
+    let top = container(col).padding(Padding { top: 16.0, left: 16.0, right: 16.0, bottom: 10.0 });
+    // Empreinte ou mot de passe à valider : toujours en entier, le panneau PC
+    // prend le reste.
+    let form = matches!(f.conn, Conn::NeedSecret | Conn::Failed(_));
 
     if !layout.show_local {
-        return top.into();
+        return top.height(Length::Fill).into();
     }
     column![
-        top,
+        top.height(if form { Length::Shrink } else { Length::Fill }),
         hsplitter(Split::Local),
         container(view_local(f, dragging_from, hover_pane, matches!(f.conn, Conn::Ready(_)), layout, show_date))
             .padding(Padding { top: 10.0, left: 16.0, right: 16.0, bottom: 12.0 })
-            .height(layout.local_height),
+            .height(if form { Length::Fill } else { layout.local_height_in(window_height).into() }),
     ]
     .into()
 }

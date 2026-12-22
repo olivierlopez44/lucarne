@@ -8,6 +8,8 @@ pub mod log;
 pub mod monitor;
 pub mod rate;
 pub mod remote;
+pub mod serial;
 pub mod session;
 pub mod snippets;
 pub mod sshconfig;
+pub mod sshedit;

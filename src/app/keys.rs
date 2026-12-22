@@ -142,14 +142,17 @@ impl App {
                 self.store.layout.compact = false;
                 return iced::widget::operation::focus(search_id());
             }
+            // Fichier du PC cliqué en dernier : surtout ne pas viser la cible.
+            Shortcut::Rename | Shortcut::Delete if self.active_tab().is_some_and(|t| t.files.last_pane == Pane::Local) => {
+                self.notify("F2 et Suppr n'agissent que sur la cible : pour un fichier du PC, passe par l'Explorateur".into());
+            }
             Shortcut::Rename => return self.update(Msg::RenameStart),
             Shortcut::Delete => return self.update(Msg::DeleteAsk),
             Shortcut::Refresh => return Task::batch([self.update(Msg::Refresh), self.update(Msg::LocalRefresh)]),
             Shortcut::SelectAll => {
-                let pane = self.last_pane;
                 if let Some(t) = self.active_tab() {
                     let f = &mut t.files;
-                    match pane {
+                    match f.last_pane {
                         Pane::Remote => f.selected = f.entries.iter().map(|e| e.name.clone()).collect(),
                         Pane::Local => f.local_selected = f.local_entries.iter().map(|e| e.name.clone()).collect(),
                     }

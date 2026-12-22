@@ -10,7 +10,10 @@ fn app() -> App {
         // Sûr : fait une seule fois, avant toute lecture.
         unsafe { std::env::set_var("LUCARNE_CONFIG_DIR", d) };
     });
-    App::with_store(Store::default())
+    let mut a = App::with_store(Store::default());
+    // Jamais le vrai ~/.ssh.
+    a.ssh_dir = std::env::temp_dir().join(format!("lucarne-ui-{}", std::process::id())).join("ssh-vide");
+    a
 }
 
 fn entries(names: &[&str]) -> Vec<Entry> {
@@ -326,6 +329,36 @@ fn ctrl_a_puis_suppr_demande_confirmation() {
     assert!(a.tabs[0].files.confirm_delete, "Suppr ne supprime pas directement");
     let _ = a.update(Msg::Shortcut(Shortcut::Escape));
     assert!(!a.tabs[0].files.confirm_delete);
+}
+
+#[test]
+fn suppr_et_f2_ne_visent_jamais_la_cible_depuis_le_pc() {
+    let mut a = app();
+    for _ in 0..2 {
+        let id = add_session(&mut a, AuthMethod::Password, "");
+        let _ = a.update(Msg::Connect(id));
+        let f = &mut a.tabs.last_mut().unwrap().files;
+        f.entries = entries(&["cible"]);
+        f.local_entries = entries(&["pc"]);
+        let _ = a.update(Msg::RowPress(Pane::Remote, "cible".into()));
+    }
+    // Onglet 2 : fichier du PC cliqué après celui de la cible.
+    let _ = a.update(Msg::RowPress(Pane::Local, "pc".into()));
+    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    let _ = a.update(Msg::Shortcut(Shortcut::Rename));
+    let f = &a.tabs[1].files;
+    assert!(!f.confirm_delete && f.rename.is_none());
+    assert!(a.toasts.last().unwrap().text.contains("Explorateur"));
+    // Chaque onglet a son dernier panneau : l'autre vise toujours la cible.
+    let _ = a.update(Msg::SelectTab(0));
+    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    assert!(a.tabs[0].files.confirm_delete);
+    let _ = a.update(Msg::SelectTab(1));
+    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    assert!(!a.tabs[1].files.confirm_delete);
+    let _ = a.update(Msg::RowPress(Pane::Remote, "cible".into()));
+    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    assert!(a.tabs[1].files.confirm_delete);
 }
 
 #[test]
@@ -955,4 +988,143 @@ fn mot_de_passe_refuse_n_insiste_pas() {
         }
         _ => panic!("on réessaiera plus tard"),
     }
+}
+
+// ------------------------------------------------------------ port série
+
+#[test]
+fn session_serie_de_la_fiche_a_l_onglet() {
+    use serial::{Event, Settings};
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Serial(Some(Settings::default()))));
+    let _ = a.view();
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert!(a.editor.is_some(), "sans port : pas d'enregistrement");
+    let port = Settings { port: "/n/existe/pas".into(), ..Default::default() };
+    let _ = a.update(Msg::Editor(Ed::Serial(Some(port.clone()))));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    let id = a.store.sessions[0].id;
+    assert_eq!(a.store.sessions[0].label(), "/n/existe/pas · 115200 8N1");
+
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    assert!(a.tabs[0].serial.is_some() && !a.tabs[0].broadcast_on);
+    let _ = a.update(Msg::SerialEvent(tab, Event::Lost("absent".into())));
+    let _ = a.update(Msg::SerialEvent(tab, Event::Lost("absent".into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { attempts: 2, .. }));
+    let _ = a.view();
+    let _ = a.update(Msg::Tick);
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { attempts: 2, .. }), "jamais de reconnexion SSH");
+    let _ = a.update(Msg::SerialEvent(tab, Event::Open));
+    assert!(matches!(a.tabs[0].files.conn, Conn::SerialOpen));
+    let _ = a.view();
+
+    // Libéré : un message en retard ne le fait pas repasser pour ouvert.
+    let _ = a.update(Msg::SerialPause(true));
+    let _ = a.update(Msg::SerialEvent(tab, Event::Open));
+    assert!(matches!(a.tabs[0].files.conn, Conn::SerialFree));
+    let _ = a.view();
+    let _ = a.update(Msg::SerialPause(false));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Connecting));
+
+    // Vitesse changée dans la fiche : l'onglet ouvert suit.
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.update(Msg::Editor(Ed::Serial(Some(Settings { baud: 9600, ..port }))));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert_eq!(a.tabs[0].session.serial.as_ref().unwrap().baud, 9600);
+    let _ = a.update(Msg::FileDropped("x".into()));
+    assert!(a.tabs[0].files.queue.is_empty(), "rien à envoyer par là");
+    let _ = a.update(Msg::CloseTab(0));
+    assert!(a.tabs.is_empty());
+}
+
+#[test]
+fn une_session_serie_ne_sert_pas_de_relais() {
+    let mut a = app();
+    let relay = add_session(&mut a, AuthMethod::Key, "k");
+    a.store.sessions[0].serial = Some(serial::Settings::default());
+    let target = add_session(&mut a, AuthMethod::Key, "k");
+    a.store.sessions[1].jump = Some(relay);
+    let _ = a.update(Msg::Connect(target));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)));
+}
+
+// ------------------------------------------------------------ dossier .ssh
+
+fn ssh_app(name: &str) -> App {
+    let mut a = app();
+    a.ssh_dir = std::env::temp_dir().join(format!("lucarne-ui-{}", std::process::id())).join(name);
+    let _ = std::fs::remove_dir_all(&a.ssh_dir);
+    a
+}
+
+fn ssh(a: &mut App, m: SshMsg) {
+    let _ = a.update(Msg::Ssh(m));
+    let _ = a.view();
+}
+
+#[test]
+fn machines_du_fichier_config() {
+    use HostField as F;
+    let mut a = ssh_app("config");
+    let file = a.ssh_dir.join("config");
+    ssh(&mut a, SshMsg::Open(SshPage::Config));
+    ssh(&mut a, SshMsg::NewHost);
+    ssh(&mut a, SshMsg::SaveHost);
+    assert!(!file.exists(), "fiche vide : rien n'est écrit");
+    ssh(&mut a, SshMsg::Set(F::Names, "carte".into()));
+    ssh(&mut a, SshMsg::Set(F::HostName, "10.0.0.9".into()));
+    assert_eq!(a.ssh.as_ref().unwrap().form.as_ref().unwrap().preview, "Host carte\n  HostName 10.0.0.9");
+    ssh(&mut a, SshMsg::SaveHost);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Host carte\n  HostName 10.0.0.9\n");
+
+    // Fichier modifié ailleurs pendant la saisie : rien n'est écrasé.
+    ssh(&mut a, SshMsg::EditHost(0));
+    ssh(&mut a, SshMsg::Set(F::User, "root".into()));
+    std::fs::write(&file, "# moi\nHost carte\n  HostName 10.0.0.9\n").unwrap();
+    ssh(&mut a, SshMsg::SaveHost);
+    assert!(std::fs::read_to_string(&file).unwrap().starts_with("# moi\nHost carte\n  HostName 10.0.0.9\n"));
+    assert_eq!(a.ssh.as_ref().unwrap().form.as_ref().unwrap().e.user, "root", "saisie gardée");
+    ssh(&mut a, SshMsg::SaveHost);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# moi\nHost carte\n  HostName 10.0.0.9\n  User root\n");
+
+    // Suppression en deux clics, avec copie.
+    ssh(&mut a, SshMsg::RemoveHost(1));
+    assert_eq!(a.ssh.as_ref().unwrap().hosts.len(), 1);
+    ssh(&mut a, SshMsg::RemoveHost(1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# moi\n");
+    assert!(std::fs::read_to_string(a.ssh_dir.join("config.bak")).unwrap().contains("User root"));
+
+    // Fichier illisible : affiché, jamais modifié.
+    std::fs::write(&file, b"Host \xff\n").unwrap();
+    ssh(&mut a, SshMsg::Open(SshPage::Config));
+    ssh(&mut a, SshMsg::NewHost);
+    assert!(a.ssh.as_ref().unwrap().form.is_none());
+}
+
+#[test]
+fn session_ecrite_dans_config() {
+    let mut a = ssh_app("session");
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    a.store.sessions[0].name = "Banc 3".into();
+    ssh(&mut a, SshMsg::FromSession(id));
+    ssh(&mut a, SshMsg::SaveHost);
+    assert_eq!(std::fs::read_to_string(a.ssh_dir.join("config")).unwrap(), "Host banc-3\n  HostName 10.0.0.1\n  User root\n");
+}
+
+#[test]
+fn oublier_un_hote_connu() {
+    let mut a = ssh_app("known");
+    std::fs::create_dir_all(&a.ssh_dir).unwrap();
+    let file = a.ssh_dir.join("known_hosts");
+    std::fs::write(&file, "carte ssh-ed25519 AAAA\nbanc ssh-ed25519 AAAA\n").unwrap();
+    ssh(&mut a, SshMsg::Open(SshPage::Known));
+    ssh(&mut a, SshMsg::RemoveKnown(0));
+    ssh(&mut a, SshMsg::Query("ca".into()));
+    ssh(&mut a, SshMsg::RemoveKnown(0));
+    assert_eq!(a.ssh.as_ref().unwrap().known.len(), 2, "autre action entre les deux clics : annulé");
+    ssh(&mut a, SshMsg::RemoveKnown(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "banc ssh-ed25519 AAAA\n");
+    assert_eq!(a.ssh.as_ref().unwrap().query, "ca", "recherche gardée");
 }

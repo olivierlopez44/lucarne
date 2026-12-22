@@ -11,25 +11,40 @@ struct Block {
     opts: Vec<(String, String)>,
 }
 
-struct Config {
+pub(crate) struct Config {
     blocks: Vec<Block>,
     /// Mots-clés présents mais non gérés (`Include`, `Match`).
     ignored: Vec<&'static str>,
 }
 
-fn parse(text: &str) -> Config {
+/// Mot-clé et valeur d'une ligne (guillemets compris, sans le commentaire de
+/// fin) ; rien pour une ligne vide ou un commentaire.
+pub(crate) fn split_line(line: &str) -> Option<(String, &str)> {
+    let line = line.trim_start_matches('\u{feff}').trim();
+    if line.starts_with('#') {
+        return None;
+    }
+    let (key, value) = line.split_once(|c: char| c.is_whitespace() || c == '=')?;
+    let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+    let (mut quoted, mut blank) = (false, true);
+    let end = value.char_indices().find_map(|(i, c)| {
+        let comment = c == '#' && blank && !quoted;
+        quoted ^= c == '"';
+        blank = c.is_whitespace();
+        comment.then_some(i)
+    });
+    Some((key.to_lowercase(), value[..end.unwrap_or(value.len())].trim_end()))
+}
+
+pub(crate) fn parse(text: &str) -> Config {
     // Avant le premier `Host`, les options valent pour toutes les machines.
     let mut blocks = vec![Block { patterns: vec!["*".into()], opts: vec![] }];
     let mut ignored = vec![];
-    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else { continue };
-        let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim().trim_matches('"');
-        match key.to_lowercase().as_str() {
+    for (key, value) in text.lines().filter_map(split_line) {
+        let value = value.trim_matches('"');
+        match key.as_str() {
             "host" => {
-                let patterns = value.split_whitespace().take_while(|p| !p.starts_with('#')).map(|p| p.trim_matches('"').to_string()).collect();
+                let patterns = value.split_whitespace().map(|p| p.trim_matches('"').to_string()).collect();
                 blocks.push(Block { patterns, opts: vec![] });
             }
             // Conditions non évaluées : aucun motif, le bloc ne vaut pour personne.
@@ -45,6 +60,11 @@ fn parse(text: &str) -> Config {
     Config { blocks, ignored }
 }
 
+/// Mots-clés du fichier que Lucarne ne gère pas (`Include`, `Match`).
+pub fn unmanaged(text: &str) -> Vec<&'static str> {
+    parse(text).ignored
+}
+
 /// Motif d'OpenSSH : `*` et `?`.
 fn glob(p: &[u8], s: &[u8]) -> bool {
     match (p.first(), s.first()) {
@@ -58,7 +78,7 @@ fn glob(p: &[u8], s: &[u8]) -> bool {
 
 impl Config {
     /// Première valeur trouvée pour cette machine, comme OpenSSH.
-    fn get(&self, host: &str, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, host: &str, key: &str) -> Option<&str> {
         let hit = |p: &str| glob(p.as_bytes(), host.as_bytes());
         self.blocks
             .iter()
@@ -148,7 +168,7 @@ pub fn import(store: &mut Store, text: &str, user: &str, key: Option<&str>) -> R
     }
     loop {
         let relay_ok = |id: u64| {
-            new.iter().map(|(s, _)| s).chain(&store.sessions).any(|s| s.id == id && s.jump.is_none())
+            new.iter().map(|(s, _)| s).chain(&store.sessions).any(|s| s.id == id && s.jump.is_none() && s.serial.is_none())
         };
         let Some(bad) = new.iter().position(|(s, j)| j.is_some() && !s.jump.is_some_and(relay_ok)) else { break };
         let (s, _) = new.remove(bad);
@@ -215,6 +235,14 @@ mod tests {
         assert_eq!(st.sessions.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["d"]);
         assert_eq!(st.sessions[0].port, 22, "bloc Match non appliqué");
         assert_eq!(r.skipped.len(), 7, "{:?}", r.skipped);
+    }
+
+    #[test]
+    fn commentaires_de_fin_de_ligne() {
+        assert_eq!(split_line("  User = root  # compte"), Some(("user".into(), "root")));
+        assert_eq!(split_line("IdentityFile \"~/a #1\" # x"), Some(("identityfile".into(), "\"~/a #1\"")));
+        assert_eq!(split_line("HostName a#b"), Some(("hostname".into(), "a#b")));
+        assert_eq!((split_line("# User x"), split_line(""), split_line("User")), (None, None, None));
     }
 
     #[test]

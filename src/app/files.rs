@@ -120,10 +120,10 @@ impl App {
                 }
             }
             Msg::RowPress(pane, name) => {
-                self.last_pane = pane;
                 let m = self.modifiers;
                 let Some(t) = self.active_tab() else { return Task::none() };
                 let f = &mut t.files;
+                f.last_pane = pane;
                 let (sel, anchor, entries) = match pane {
                     Pane::Remote => {
                         f.confirm_delete = false;
@@ -284,7 +284,9 @@ impl App {
                 Pane::Local => self.cursor_local = p,
             },
             Msg::FileMenuOpen(pane, name) => {
-                self.last_pane = pane;
+                if let Some(t) = self.active_tab() {
+                    t.files.last_pane = pane;
+                }
                 // Position dans la fenêtre ; le menu est dessiné par-dessus tout.
                 let at = if self.cursor != Point::ORIGIN {
                     self.cursor

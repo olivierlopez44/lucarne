@@ -1,6 +1,6 @@
 # Lucarne
 
-Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers de la cible à gauche, avec envoi par glisser-déposer. Un terminal local (PowerShell…) est aussi disponible. **La cible n'a besoin que de SSH et d'un shell (BusyBox suffit) : pas de SFTP, pas de FTP, pas de scp.**
+Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers de la cible à gauche, avec envoi par glisser-déposer. Un terminal local (PowerShell…) et une console sur port série sont aussi disponibles. **La cible n'a besoin que de SSH et d'un shell (BusyBox suffit) : pas de SFTP, pas de FTP, pas de scp.**
 
 ## Fonctions
 
@@ -23,8 +23,23 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 - **Tab / Maj+Tab** passent d'un champ à l'autre dans la fiche et les préférences
 - Option **« Le panneau de fichiers suit le terminal »** (désactivée par défaut) : après un `cd` dans le terminal, le panneau de la cible va dans le même dossier. Rien à configurer sur la cible. Le panneau ne bouge pas pendant une saisie (nouveau dossier, renommage, droits) ; au démarrage, il garde son dossier de départ jusqu'au premier `cd`.
 
+**Port série** (« Nouvelle session » → « Port série »)
+- Pour la console de boot, U-Boot ou une cible sans réseau : port (détectés avec le nom de l'adaptateur USB, ou tapé à la main), vitesse libre, bits, parité, contrôle de flux. Par défaut 115200 8N1.
+- **Débrancher ou couper la carte ne fait rien perdre** : l'affichage reste, et le port est rouvert tout seul dès qu'il revient. Ce qui est tapé pendant ce temps n'est pas envoyé après coup.
+- **Libérer le port** : le rend à un outil de flash sans fermer l'onglet, puis « Reprendre ».
+- Changer la vitesse dans la fiche s'applique tout de suite à l'onglet ouvert.
+- Journal horodaté, commandes favorites, copier/coller et défilement comme en SSH. Pas de fichiers, de performances ni de diffusion.
+- Sous Linux, le compte doit être dans le groupe `dialout`.
+
+**Dossier .ssh** (icône clé en bas de la barre latérale)
+- **Hôtes connus** : la liste de `known_hosts` (machine, type de clé, empreinte), avec recherche et suppression d'une ligne en deux clics. Les noms masqués par OpenSSH (`HashKnownHosts`) se retrouvent en tapant le nom exact, ou `nom:port`.
+- **Machines (config)** : ajouter, modifier ou retirer un `Host` de `~/.ssh/config`, avec une aide sous chaque champ, les clés du dossier et les relais proposés, et l'aperçu de ce qui sera écrit. Signale un nom déjà pris, une clé introuvable, un relais inconnu ou un réglage placé plus haut qui l'emporterait.
+- Seules les lignes concernées changent : commentaires, options inconnues de Lucarne, `Match` et `Include` restent tels quels. Une nouvelle machine est placée avant les réglages généraux (`Host *`).
+- **« Écrire dans ~/.ssh/config »** dans la fiche d'une session : `ssh nom` marche ensuite dans tous les terminaux, VS Code compris.
+- Une copie `.bak` (version précédente) est gardée. Si le fichier a changé entre-temps, rien n'est écrit et la saisie est conservée.
+
 **Fichiers : cible en haut, PC en bas (comme WinSCP)**
-- **Panneau « Ce PC »** sous les fichiers de la cible. Sa hauteur se règle avec le séparateur, et un bouton de la barre d'outils le masque ou l'affiche.
+- **Panneau « Ce PC »** sous les fichiers de la cible. Sa hauteur se règle avec le séparateur et suit la taille de la fenêtre, et un bouton de la barre d'outils le masque ou l'affiche.
 - **Glisser-déposer interne** d'un panneau à l'autre, dans les deux sens. Une vignette suit le curseur et la zone d'arrivée s'allume.
 - **Double-clic** sur un fichier du PC : il est envoyé dans le dossier courant de la cible. Double-clic sur un fichier de la cible : il est récupéré dans le dossier PC du bas.
 - Si un fichier existe déjà, sur le PC **ou sur la cible**, l'appli demande avant de le remplacer.
@@ -106,8 +121,8 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 | Ctrl+W | Fermer l'onglet |
 | Ctrl+Tab / Ctrl+Maj+Tab | Onglet suivant / précédent |
 | Ctrl+F | Rechercher une session |
-| F2 | Renommer |
-| Suppr | Supprimer la sélection (avec confirmation) |
+| F2 | Renommer (cible seulement) |
+| Suppr | Supprimer la sélection (cible seulement, avec confirmation) |
 | F5 | Actualiser cible + PC |
 | Ctrl+A | Tout sélectionner (dernier panneau cliqué) |
 | Ctrl + / Ctrl − / Ctrl 0 | Taille de l'interface (Ctrl+à en AZERTY) |
@@ -146,6 +161,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 | Dossier de petits fichiers | `tar` dans un seul canal, dans les deux sens (`cat` en secours) |
 | Rebond | canal `direct-tcpip` de la connexion au relais |
 | Récupérer un dossier | `find` + `stat` (un seul appel, BusyBox compris) pour l'arborescence, puis `cat` de 4 fichiers à la fois |
+| Port série | `serialport`, sur un fil par onglet qui rouvre le port quand il revient |
 | Terminal local | PTY du système (ConPTY sous Windows), via `iced_term` |
 | Suivre le `cd` du terminal | après chaque Entrée, un petit script lit `/proc` : le shell est le processus de la même connexion SSH qui a un terminal, et son dossier est `/proc/<programme au premier plan>/cwd` |
 
@@ -211,15 +227,15 @@ cargo test                 # tout
 cargo test sudo            # seulement les tests dont le nom contient « sudo »
 ```
 
-171 tests, répartis en plusieurs groupes :
+191 tests, répartis en plusieurs groupes :
 
 | Où | Quoi | Combien |
 |---|---|---|
-| `src/remote/` | Chemins, protection des noms pour le shell, tailles, messages d'erreur et de fin d'envoi, `known_hosts`, tri, droits valides, génération de clé, MD5 d'un fichier du PC, **noms adaptés à Windows** (collisions de casse comprises). Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon, **dossier du shell** (faux `/proc` : shell, programme au premier plan, connexion sans terminal). Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés. **Archives `tar`** : relecture à l'identique, archive coupée ou hostile, extraction sur la cible, noms hostiles ignorés, envoi coupé sans dégât | 40 |
+| `src/remote/` | Chemins, protection des noms pour le shell, tailles, messages d'erreur et de fin d'envoi, `known_hosts`, tri, droits valides, génération de clé, MD5 d'un fichier du PC, **noms adaptés à Windows** (collisions de casse comprises). Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon, **dossier du shell** (faux `/proc` : shell, programme au premier plan, connexion sans terminal). Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés. **Archives `tar`** : relecture à l'identique, archive coupée ou hostile, extraction sur la cible, noms hostiles ignorés, envoi coupé sans dégât, **liste, recherche (noms masqués) et suppression dans `known_hosts`** | 41 |
 | `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
 | `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
-| `src/session.rs`, `src/sshconfig.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible** | 34 |
-| `src/app/tests.rs`, `src/view/`, `src/fit.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer** | 57 |
+| `src/session.rs`, `src/serial.rs`, `src/sshconfig.rs`, `src/sshedit.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible**, **port série** (débranché, repris, libéré ; pseudo-terminal sous Linux), **modification de `~/.ssh/config`** (reste du fichier identique à l'octet près, saisies piégées refusées) | 47 |
+| `src/app/tests.rs`, `src/view/`, `src/fit.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer**, **onglet série**, **écran Dossier .ssh** | 63 |
 | `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH**, **récupération d'un dossier entier en parallèle** (MD5 comparé, dossier vide recréé, lien ignoré), **dossier root refusé puis récupéré via sudo**, **envoi de plusieurs éléments en un lot** (MD5 de chaque fichier, `md5sum` distant), **dossier du shell suivi** (`cd`, programme au premier plan), **connexion par un relais**, **300 petits fichiers par `tar`** dans les deux sens, **24 transferts annulés** sans dégât | 24 |
 
 Les tests d'intégration ont besoin d'une cible de test. Le script la monte en local (Debian/Ubuntu, en root : conteneur ou VM jetable) :
@@ -255,8 +271,8 @@ Ce test crée un dossier de test, envoie un fichier de 3 Mo (avec contrôle MD5)
 | Dossier / fichier | Rôle |
 |---|---|
 | `src/remote/` | Connexion SSH et opérations sur la cible : `mod.rs` (connexion, listage, écritures, sudo), `transfer.rs` (envois, récupérations, MD5), `archive.rs` (dossiers par `tar`), `cwd.rs` (dossier du shell), `hosts.rs` (`known_hosts`), `keys.rs` (assistant clé) |
-| `src/local.rs`, `session.rs`, `sshconfig.rs`, `snippets.rs`, `monitor.rs`, `history.rs`, `log.rs`, `rate.rs` | Fichiers du PC, sessions et préférences, import OpenSSH, commandes favorites, performances, historique, journal, débit |
-| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `prefs`) ; `state.rs` et `msg.rs` définissent les types |
+| `src/local.rs`, `session.rs`, `serial.rs`, `sshconfig.rs`, `sshedit.rs`, `snippets.rs`, `monitor.rs`, `history.rs`, `log.rs`, `rate.rs` | Fichiers du PC, sessions et préférences, port série, import OpenSSH et modification de `config`, commandes favorites, performances, historique, journal, débit |
+| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `ssh`, `prefs`) ; `state.rs` et `msg.rs` définissent les types |
 | `src/view/` | Affichage, un fichier par zone : barre latérale, terminal, fichiers, fiche, préférences, commandes, historique, performances |
 | `src/style.rs`, `src/fit.rs` | Thèmes et icônes, noms coupés avec « … » |
 
@@ -272,4 +288,4 @@ Thèmes sombre et clair maison (`src/style.rs`, palettes `DARK` et `LIGHT`) : un
 - Les transferts parallèles partagent une seule connexion SSH, donc un seul processus `sshd` côté cible : sur un gros fichier unique, le débit reste limité par le chiffrement sur un cœur de la cible. Plusieurs connexions en parallèle seraient la piste suivante.
 - Le suivi du `cd` a besoin de `/proc` sur la cible (Linux, BusyBox compris). Dans un `su` ou un `sudo -s`, le shell appartient à root : son dossier ne peut être lu que s'il est lisible par l'utilisateur de connexion, sinon le panneau ne bouge pas.
 - Un seul relais par session (pas de chaîne de rebonds).
-- Port série non géré.
+- Port série : testé avec un port simulé, **pas encore avec une vraie carte**. Pas de transfert de fichiers (XMODEM…), pas d'écho local, et un long collage part sans pause entre les lignes : sans contrôle de flux, une cible lente (U-Boot) peut en perdre une partie.

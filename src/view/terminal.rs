@@ -11,20 +11,42 @@ pub(super) fn view_terminal<'a>(
     confirm: Option<Element<'a, Msg>>,
 ) -> Element<'a, Msg> {
     // Bandeau d'état (coupure, reconnexion, fin de session).
+    let serial = tab.serial.is_some();
     let banner: Option<Element<Msg>> = match &tab.files.conn {
+        Conn::SerialFree => Some(
+            container(
+                row![
+                    column![
+                        text("Port libéré").size(12.5).font(st::UI_MEDIUM),
+                        text("Un autre programme (outil de flash…) peut l'utiliser.").size(11).color(st::c().muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button(row![icon(ic::PLAY).size(12), text("Reprendre").size(12)].spacing(6))
+                        .style(st::outline)
+                        .padding([4, 10])
+                        .on_press(Msg::SerialPause(false)),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(st::banner(st::c().muted))
+            .into(),
+        ),
         Conn::Lost { attempts, last_error, .. } => Some(
             container(
                 row![
                     icon(ic::WIFI_OFF).size(14),
                     column![
-                        text("Connexion perdue — reconnexion automatique").size(12.5).font(st::UI_MEDIUM),
+                        text(if serial { "Port série fermé — réouverture automatique" } else { "Connexion perdue — reconnexion automatique" }).size(12.5).font(st::UI_MEDIUM),
                         text(format!("Tentative {attempts} · {last_error}")).size(11).color(st::c().muted),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
-                    button(text("Maintenant").size(12)).style(st::outline).padding([4, 10]).on_press(Msg::ReconnectNow),
-                    button(text("Arrêter").size(12)).style(st::ghost).padding([4, 10]).on_press(Msg::StopReconnect),
                 ]
+                .push(if serial { None } else { Some(button(text("Maintenant").size(12)).style(st::outline).padding([4, 10]).on_press(Msg::ReconnectNow)) })
+                .push(button(text("Arrêter").size(12)).style(st::ghost).padding([4, 10]).on_press(if serial { Msg::SerialPause(true) } else { Msg::StopReconnect }))
                 .spacing(10)
                 .align_y(Alignment::Center),
             )
@@ -98,7 +120,25 @@ pub(super) fn view_terminal<'a>(
     };
 
     let rec = tab.log_path.is_some();
-    let caption = if tab.local { format!("Terminal local · {}", tab.session.host) } else { "Terminal".into() };
+    let caption = if tab.local {
+        format!("Terminal local · {}", tab.session.host)
+    } else if serial {
+        format!("Port série · {}", tab.session.address())
+    } else {
+        "Terminal".into()
+    };
+    let free: Element<Msg> = if matches!(tab.files.conn, Conn::SerialOpen) {
+        hint(
+            button(row![icon(ic::STOP).size(13).color(st::c().muted), text("Libérer le port").size(11.5)].spacing(6).align_y(Alignment::Center))
+                .style(st::ghost)
+                .padding([4, 8])
+                .on_press(Msg::SerialPause(true)),
+            "Fermer le port le temps qu'un autre programme (outil de flash…) l'utilise",
+        )
+        .into()
+    } else {
+        Space::new().into()
+    };
     let log_btn: Element<Msg> = if tab.local {
         Space::new().into()
     } else {
@@ -134,6 +174,7 @@ pub(super) fn view_terminal<'a>(
             Space::new().into()
         },
         Space::new().width(Length::Fill),
+        free,
         log_btn,
         hint(button(icon(ic::ERASER).size(13)).style(st::ghost).padding(5).on_press(Msg::TermClear), "Tout effacer (écran + historique)"),
     ]

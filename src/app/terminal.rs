@@ -61,8 +61,7 @@ fn start_log(tab: &mut Tab, folder: &std::path::Path) {
     match res {
         Ok(f) => {
             let mut w = tlog::LogWriter::new(std::io::BufWriter::new(f));
-            let s = &tab.session;
-            let _ = w.note(&now_text(), &format!("début du journal — {}@{}:{}", s.user, s.host, s.port));
+            let _ = w.note(&now_text(), &format!("début du journal — {}", tab.session.address()));
             *tab.log.lock().unwrap() = Some(w);
             tab.files.status = format!("Journal : {}", path.display());
             tab.log_path = Some(path);

@@ -23,8 +23,9 @@ pub(crate) struct KeyAssist {
     pub(crate) result: Option<Result<String, String>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) enum Pane {
+    #[default]
     Remote,
     Local,
 }
@@ -59,6 +60,8 @@ pub(crate) struct Tab {
     pub(crate) session: Session,
     /// Terminal local (shell du PC) : pas de connexion, pas de cible.
     pub(crate) local: bool,
+    /// Port série de l'onglet ; le lâcher ferme le port.
+    pub(crate) serial: Option<serial::Link>,
     /// Terminal affiché (gardé même après une coupure, pour l'historique).
     pub(crate) term: Option<iced_term::Terminal>,
     /// Le shell s'est terminé (exit) alors que la connexion est toujours là.
@@ -94,8 +97,10 @@ impl Tab {
     fn new(id: u64, session: Session, local: bool, files: Files) -> Self {
         Self {
             id,
+            broadcast_on: !local && session.serial.is_none(),
             session,
             local,
+            serial: None,
             term: None,
             shell_ended: false,
             secret_mem: String::new(),
@@ -106,7 +111,6 @@ impl Tab {
             files,
             sudo_now: false,
             sudo_pw: None,
-            broadcast_on: !local,
             log: Arc::new(Mutex::new(None)),
             log_path: None,
             mon: Default::default(),
@@ -161,10 +165,16 @@ pub(crate) enum Conn {
         in_flight: bool,
         last_error: String,
     },
+    /// Port série ouvert.
+    SerialOpen,
+    /// Port série laissé aux autres programmes.
+    SerialFree,
 }
 
 #[derive(Default)]
 pub(crate) struct Files {
+    /// Dernier panneau cliqué : celui que visent F2, Suppr et Ctrl+A.
+    pub(crate) last_pane: Pane,
     pub(crate) conn: Conn,
     pub(crate) secret: String,
     pub(crate) relay_secret: String,

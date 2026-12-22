@@ -18,6 +18,7 @@ impl App {
                     Some(Split::Local) => {
                         let h = self.window_size.height;
                         l.local_height = (h - p.y - 4.0).clamp(140.0, (h - 300.0).max(140.0));
+                        l.local_window = h;
                     }
                     None => {}
                 }

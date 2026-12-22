@@ -68,6 +68,75 @@ pub fn replace_host_key_in(
     learn_known_hosts_in(path, host, port, key)
 }
 
+/// Ligne de known_hosts, pour l'affichage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownHost {
+    /// Numéro de ligne dans le fichier (à partir de 0) et son texte exact.
+    pub line: usize,
+    pub raw: String,
+    /// Machines, telles qu'écrites ; vide si le nom est masqué (`HashKnownHosts`).
+    pub hosts: String,
+    /// `ssh-ed25519`…
+    pub kind: String,
+    /// `SHA256:…` ; vide si la clé est illisible.
+    pub fingerprint: String,
+}
+
+/// Lignes utiles de known_hosts (ni vides, ni commentaires).
+pub fn list_known_hosts(text: &str) -> Vec<KnownHost> {
+    let parse = |(line, raw): (usize, &str)| {
+        if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
+            return None;
+        }
+        let mut w = raw.split_whitespace().peekable();
+        let marker = w.next_if(|m| m.starts_with('@'));
+        let hosts = w.next().unwrap_or_default();
+        let kind = w.next().unwrap_or_default();
+        let key = w.next().and_then(|k| russh::keys::parse_public_key_base64(k).ok());
+        Some(KnownHost {
+            line,
+            raw: raw.to_string(),
+            hosts: if hosts.starts_with("|1|") { String::new() } else { hosts.replace(',', ", ") },
+            kind: marker.map_or(kind.to_string(), |m| format!("{m} {kind}")),
+            fingerprint: key.map_or(String::new(), |k| k.fingerprint(HashAlg::Sha256).to_string()),
+        })
+    };
+    text.lines().enumerate().filter_map(parse).collect()
+}
+
+/// Numéros des lignes qui valent pour cette machine, noms masqués compris.
+/// `host` : `nom`, `nom:port` ou `[nom]:port`.
+pub fn find_known_hosts(path: &std::path::Path, host: &str) -> Vec<usize> {
+    let host = host.trim();
+    let (name, port) = match host.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') || h.ends_with(']') => (h, p.parse().unwrap_or(22)),
+        _ => (host, 22),
+    };
+    let name = name.trim_matches(['[', ']']);
+    if name.is_empty() {
+        return vec![];
+    }
+    // russh ne compte pas les commentaires.
+    let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
+    let real: Vec<usize> = text.lines().enumerate().filter(|(_, l)| !l.starts_with('#')).map(|(i, _)| i).collect();
+    let hits = russh::keys::known_hosts::known_host_keys_path(name, port, path).unwrap_or_default();
+    hits.into_iter().filter_map(|(n, _)| real.get(n - 1).copied()).collect()
+}
+
+/// Supprime une ligne de known_hosts, après une copie `known_hosts.bak`.
+pub fn remove_known_host(path: &std::path::Path, h: &KnownHost) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut lines: Vec<&[u8]> = data.split_inclusive(|b| *b == b'\n').collect();
+    // `ssh` a pu écrire entre-temps : on ne retire que la ligne affichée.
+    let same = lines.get(h.line).is_some_and(|l| String::from_utf8_lossy(l).trim_end_matches(['\r', '\n']) == h.raw);
+    if !same {
+        return Err("le fichier a changé entre-temps, la liste a été relue : recommence".into());
+    }
+    std::fs::write(path.with_extension("bak"), &data).map_err(|e| e.to_string())?;
+    lines.remove(h.line);
+    crate::local::write_atomic(path, &lines.concat()).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +171,35 @@ mod tests {
         learn_known_hosts_in(&f, "h", 22, &test_key(2)).unwrap();
         let text = std::fs::read_to_string(&f).unwrap();
         assert_eq!(text.lines().count(), 2, "la nouvelle clé ne doit pas être collée à la ligne précédente");
+    }
+
+    #[test]
+    fn liste_recherche_et_suppression() {
+        let f = temp_dir("kh-list").join("known_hosts");
+        // Ligne masquée produite par OpenSSH (`ssh-keygen -H`) pour « banc7 ».
+        let k = test_key(6).to_openssh().unwrap();
+        let k = k.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        let masked = "|1|cPtfBbY0L+6rQzH/6QOUTkYlXBY=|Bbo7zFGC6FCsRwATT9ea6YCEzpE=";
+        std::fs::write(&f, format!("# commentaire\n\ncarte,10.0.0.5 {k}\r\n{masked} {k}\n@revoked * {k}\n[carte]:2222 {k}\nabîmée\n")).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        let l = list_known_hosts(&text);
+        assert_eq!(l.iter().map(|h| h.line).collect::<Vec<_>>(), [2, 3, 4, 5, 6]);
+        assert_eq!((l[0].hosts.as_str(), l[0].kind.as_str()), ("carte, 10.0.0.5", "ssh-ed25519"));
+        assert!(l[0].fingerprint.starts_with("SHA256:") && l[1].hosts.is_empty() && l[4].fingerprint.is_empty());
+        assert_eq!(l[2].kind, "@revoked ssh-ed25519");
+
+        assert_eq!(find_known_hosts(&f, "10.0.0.5"), [2]);
+        assert_eq!(find_known_hosts(&f, "carte:2222"), [5]);
+        assert_eq!(find_known_hosts(&f, "[carte]:2222"), [5]);
+        assert_eq!(find_known_hosts(&f, "banc7"), [3], "nom masqué retrouvé");
+        assert!(find_known_hosts(&f, "").is_empty() && find_known_hosts(&f, "autre").is_empty());
+
+        remove_known_host(&f, &l[1]).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), text.replace(&format!("{masked} {k}\n"), ""), "le reste est intact");
+        assert_eq!(std::fs::read_to_string(f.with_extension("bak")).unwrap(), text);
+        // Liste périmée : rien n'est supprimé.
+        assert!(remove_known_host(&f, &l[2]).is_err());
+        assert_eq!(list_known_hosts(&std::fs::read_to_string(&f).unwrap()).len(), 4);
     }
 
     #[test]

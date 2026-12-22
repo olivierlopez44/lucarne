@@ -2,8 +2,12 @@
 
 use super::*;
 use iced::widget::{Space, button, column, container, pick_list, row, scrollable, text, text_input};
+use lucarne::serial::{BAUDS, Flow, Parity, Settings};
 
-pub(super) fn view_editor<'a>(s: &'a Session, groups: Vec<String>, sessions: &'a [Session], ka: &'a KeyAssist, is_new: bool) -> Element<'a, Msg> {
+pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> {
+    let (groups, sessions, ka) = (app.store.groups(), &app.store.sessions, &app.key_assist);
+    let saved = sessions.iter().find(|x| x.id == s.id);
+    let is_new = saved.is_none();
     let e = |m: fn(String) -> Ed| move |v: String| Msg::Editor(m(v));
 
     let field = |label: &'static str, input: Element<'static, Msg>| -> Element<'static, Msg> {
@@ -43,14 +47,29 @@ pub(super) fn view_editor<'a>(s: &'a Session, groups: Vec<String>, sessions: &'a
                 text(if is_new { "Nouvelle session" } else { "Modifier la session" })
                     .size(18)
                     .font(st::UI_SEMI),
-                text("Connexion SSH vers une cible").size(12.5).color(st::c().muted),
+                text(if s.serial.is_some() { "Console sur un port série" } else { "Connexion SSH vers une cible" }).size(12.5).color(st::c().muted),
             ]
             .spacing(4)
             .width(Length::Fill),
-            hint(
-                button(text("Importer ~/.ssh/config").size(12)).style(st::outline).padding([6, 10]).on_press_maybe(is_new.then_some(Msg::ImportSsh)),
-                "Ajouter une session par machine de ton fichier OpenSSH, relais compris",
-            ),
+            if s.serial.is_some() {
+                Element::from(Space::new())
+            } else if is_new {
+                hint(
+                    button(text("Importer ~/.ssh/config").size(12)).style(st::outline).padding([6, 10]).on_press(Msg::ImportSsh),
+                    "Ajouter une session par machine de ton fichier OpenSSH, relais compris",
+                )
+                .into()
+            } else {
+                // La fiche se ferme : seulement s'il n'y a rien à perdre.
+                hint(
+                    button(text("Écrire dans ~/.ssh/config").size(12))
+                        .style(st::outline)
+                        .padding([6, 10])
+                        .on_press_maybe((saved == Some(s)).then_some(Msg::Ssh(crate::app::SshMsg::FromSession(s.id)))),
+                    if saved == Some(s) { "Pour s'y connecter aussi avec « ssh nom », VS Code…" } else { "Enregistre d'abord tes changements" },
+                )
+                .into()
+            },
             hint(
                 button(icon(ic::STAR).size(16).color(if s.favorite { st::c().star } else { st::c().faint }))
                     .style(st::ghost)
@@ -70,6 +89,18 @@ pub(super) fn view_editor<'a>(s: &'a Session, groups: Vec<String>, sessions: &'a
     .spacing(16);
 
     form = form.push(chips);
+    if is_new {
+        let kind = |on: bool, label: &'static str, v: Option<Settings>| {
+            button(text(label).size(12.5)).style(st::segment(on)).padding([5, 12]).on_press_maybe((!on).then_some(Msg::Editor(Ed::Serial(v))))
+        };
+        let serial = s.serial.is_some();
+        form = form.push(
+            container(row![kind(!serial, "SSH", None), kind(serial, "Port série", Some(Settings::default()))].spacing(2)).padding(3).style(st::segment_box),
+        );
+    }
+    if let Some(p) = &s.serial {
+        return page(form.push(serial_fields(app, p)).push(footer(s)));
+    }
     form = form
         .push(
             row![
@@ -83,7 +114,7 @@ pub(super) fn view_editor<'a>(s: &'a Session, groups: Vec<String>, sessions: &'a
 
     // Relais : une autre session, elle-même jointe en direct.
     let mut relays = vec![Relay { id: None, label: "Aucun (connexion directe)".into() }];
-    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none()).map(|r| Relay { id: Some(r.id), label: r.label() }));
+    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none() && r.serial.is_none()).map(|r| Relay { id: Some(r.id), label: r.label() }));
     if relays.len() > 1 || s.jump.is_some() {
         let chosen = relays.iter().find(|r| r.id == s.jump).cloned();
         form = form.push(field(
@@ -188,19 +219,92 @@ pub(super) fn view_editor<'a>(s: &'a Session, groups: Vec<String>, sessions: &'a
             Ed::UseSudo(!s.use_sudo),
         ))
         .push(Space::new().height(4))
-        .push(
+        .push(footer(s));
+    page(form)
+}
+
+fn footer(s: &Session) -> Element<'_, Msg> {
+    row![
+        text(if s.serial.is_some() { "" } else { "Mots de passe jamais enregistrés" }).size(11).color(st::c().faint).width(Length::Fill),
+        button(text("Annuler").size(13)).style(st::outline).padding([8, 14]).on_press(Msg::Editor(Ed::Cancel)),
+        button(text("Enregistrer").size(13)).style(st::primary).padding([8, 16]).on_press_maybe(s.is_complete().then_some(Msg::Editor(Ed::Save))),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Réglages d'un port série.
+fn serial_fields<'a>(app: &'a App, p: &'a Settings) -> Element<'a, Msg> {
+    let set = |f: &dyn Fn(&mut Settings)| {
+        let mut n = p.clone();
+        f(&mut n);
+        Msg::Editor(Ed::Serial(Some(n)))
+    };
+    let field = |label: &'static str, w: Element<'a, Msg>| {
+        column![text(label).size(11.5).font(st::UI_MEDIUM).color(st::c().muted), w].spacing(6).width(Length::Fill)
+    };
+
+    let mut ports = row![].spacing(6);
+    for x in &app.serial_ports {
+        let label = if x.detail.is_empty() { x.name.clone() } else { format!("{} · {}", x.name, x.detail) };
+        ports = ports.push(button(text(label).size(11.5)).style(st::segment(x.name == p.port)).padding([4, 10]).on_press(set(&|n| n.port = x.name.clone())));
+    }
+    if app.serial_ports.is_empty() {
+        ports = ports.push(text("Aucun port détecté : branche l'adaptateur puis actualise.").size(11.5).color(st::c().faint));
+    }
+    let mut bauds = row![].spacing(6);
+    for b in BAUDS {
+        bauds = bauds.push(button(text(b.to_string()).size(11.5).font(st::MONO)).style(st::segment(b == p.baud)).padding([4, 8]).on_press(set(&|n| n.baud = b)));
+    }
+    let baud = if p.baud == 0 { String::new() } else { p.baud.to_string() };
+    let (by_name, by_baud, by_data, by_parity, by_stop, by_flow) = (p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone());
+    let send = |n: Settings| Msg::Editor(Ed::Serial(Some(n)));
+
+    column![
+        field(
+            "Port",
             row![
-                text("Mots de passe jamais enregistrés").size(11).color(st::c().faint).width(Length::Fill),
-                button(text("Annuler").size(13)).style(st::outline).padding([8, 14]).on_press(Msg::Editor(Ed::Cancel)),
-                button(text("Enregistrer").size(13))
-                    .style(st::primary)
-                    .padding([8, 16])
-                    .on_press_maybe((!s.host.trim().is_empty() && s.port != 0).then_some(Msg::Editor(Ed::Save))),
+                text_input(if cfg!(windows) { "COM3" } else { "/dev/ttyUSB0" }, &p.port)
+                    .on_input(move |v| send(Settings { port: v, ..by_name.clone() }))
+                    .font(st::MONO)
+                    .size(13)
+                    .padding([8, 10])
+                    .style(st::input),
+                hint(button(icon(ic::REFRESH).size(14)).style(st::outline).padding([8, 10]).on_press(Msg::SerialScan), "Chercher les ports du PC"),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
-        );
+            .into(),
+        ),
+        ports.wrap(),
+        field(
+            "Vitesse (bauds)",
+            text_input("115200", &baud)
+                .on_input(move |v| {
+                    let baud = if v.is_empty() { 0 } else { v.parse().unwrap_or(by_baud.baud) };
+                    send(Settings { baud, ..by_baud.clone() })
+                })
+                .font(st::MONO)
+                .size(13)
+                .padding([8, 10])
+                .style(st::input)
+                .into(),
+        ),
+        bauds.wrap(),
+        row![
+            field("Bits de données", pick_list([8u8, 7], Some(p.data_bits), move |v| send(Settings { data_bits: v, ..by_data.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+            field("Parité", pick_list([Parity::None, Parity::Even, Parity::Odd], Some(p.parity), move |v| send(Settings { parity: v, ..by_parity.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+            field("Bits d'arrêt", pick_list([1u8, 2], Some(p.stop_bits), move |v| send(Settings { stop_bits: v, ..by_stop.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+        ]
+        .spacing(10),
+        field("Contrôle de flux", pick_list([Flow::None, Flow::Hardware, Flow::Software], Some(p.flow), move |v| send(Settings { flow: v, ..by_flow.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+        text("Une console de boot est presque toujours en 115200, 8 bits, sans parité, 1 bit d'arrêt, sans contrôle de flux.").size(11).color(st::c().faint),
+    ]
+    .spacing(12)
+    .into()
+}
 
+fn page<'a>(form: iced::widget::Column<'a, Msg>) -> Element<'a, Msg> {
     // Fiche longue (assistant clé, sudo…) : on la fait défiler plutôt que de l'écraser.
     container(
         scrollable(
