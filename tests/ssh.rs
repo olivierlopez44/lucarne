@@ -581,3 +581,109 @@ async fn performances_de_la_cible() {
     assert!(!s.procs.is_empty());
     assert!(s.procs.iter().any(|p| p.pid == 1));
 }
+
+// ---------------------------------------------------------------- tunnels
+
+#[tokio::test]
+async fn tunnel_ouvert_refuse_puis_ferme() {
+    use lucarne::remote::{Tunnel, TunnelState, tunnel};
+    use tokio::io::AsyncReadExt;
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+
+    // Vers le serveur SSH de la cible : il se présente dès la connexion.
+    let port = free();
+    let mut s = Box::pin(tunnel(r.clone(), Tunnel { port, host: String::new(), dest: e.port }));
+    assert_eq!(s.next().await, Some(TunnelState::Open));
+    let pump = tokio::spawn(async move { while s.next().await.is_some() {} });
+    for _ in 0..2 {
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut hello = [0; 4];
+        sock.read_exact(&mut hello).await.unwrap();
+        assert_eq!(&hello, b"SSH-");
+    }
+    pump.abort();
+    let _ = pump.await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "tunnel lâché : port fermé");
+
+    // Rien n'écoute côté cible : signalé, et le tunnel reste ouvert.
+    let port = free();
+    let mut s = Box::pin(tunnel(r.clone(), Tunnel { port, host: "127.0.0.1".into(), dest: free() }));
+    assert_eq!(s.next().await, Some(TunnelState::Open));
+    let _sock = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    assert!(matches!(s.next().await, Some(TunnelState::Error(m)) if m.contains("rien ne répond")));
+
+    // Port déjà pris sur le PC : signalé, puis repris dès qu'il se libère.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut s = Box::pin(tunnel(r, Tunnel { port: taken.local_addr().unwrap().port(), host: String::new(), dest: e.port }));
+    assert!(matches!(s.next().await, Some(TunnelState::Error(m)) if m.contains("déjà utilisé")));
+    drop(taken);
+    let next = tokio::time::timeout(Duration::from_secs(5), async { while s.next().await != Some(TunnelState::Open) {} }).await;
+    assert!(next.is_ok(), "port libéré : le tunnel s'ouvre");
+}
+
+// ---------------------------------------------------------------- synchronisation
+
+#[tokio::test]
+async fn synchronisation_n_envoie_que_les_differences() {
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let dir = scratch(&r, "sync").await;
+    let pc = local_dir("sync");
+    std::fs::create_dir_all(pc.join("bin/vide")).unwrap();
+    for (name, text) in [("bin/l'app", "v1"), ("conf.ini", "a=1"), ("lisez moi.txt", "bonjour")] {
+        std::fs::write(pc.join(name), text).unwrap();
+    }
+    let none = Sudo { enabled: false, password: None };
+    let compare = || async { remote::compare(r.clone(), pc.clone(), dir.clone(), none.clone()).await.unwrap() };
+
+    let p = compare().await;
+    assert_eq!((p.new_dirs.len(), p.changes.len(), p.same), (2, 3, 0), "première fois : tout");
+    let m = ok(finish(remote::send_changes(r.clone(), p, none.clone())).await);
+    assert!(m.contains("3 fichiers") && m.contains("MD5 vérifié"), "{m}");
+    assert!(compare().await.is_empty(), "à jour");
+
+    // Même taille mais contenu différent, un nouveau, un ancien resté sur la cible.
+    std::fs::write(pc.join("conf.ini"), "a=2").unwrap();
+    std::fs::write(pc.join("bin/neuf"), "n").unwrap();
+    sh(&r, &format!("echo x > {dir}/journal.log; chmod 640 {dir}/conf.ini")).await;
+    let p = compare().await;
+    assert_eq!(p.changes.iter().map(|c| (c.rel.as_str(), c.new)).collect::<Vec<_>>(), [("bin/neuf", true), ("conf.ini", false)]);
+    assert_eq!((p.same, p.extra), (2, 1));
+    ok(finish(remote::send_changes(r.clone(), p, none.clone())).await);
+    assert_eq!(sh(&r, &format!("cat {dir}/conf.ini")).await, "a=2");
+    assert_eq!(sh(&r, &format!("cat {dir}/journal.log")).await, "x", "rien n'est supprimé");
+    assert!(compare().await.is_empty());
+    sh(&r, &format!("rm -rf {dir}")).await;
+}
+
+#[tokio::test]
+async fn synchronisation_vers_un_dossier_root() {
+    let Some(e) = env() else { return };
+    let _g = ROOT_DIR_LOCK.lock().await;
+    let r = e.as_admin().await;
+    let pc = local_dir("sync-root");
+    std::fs::create_dir_all(pc.join("sous")).unwrap();
+    std::fs::write(pc.join("sous/neuf.conf"), "x=1").unwrap();
+    std::fs::write(pc.join("run.sh"), "#!/bin/sh\necho v2\n").unwrap();
+    let before = leftovers(&r).await;
+
+    let none = Sudo { enabled: false, password: None };
+    let p = remote::compare(r.clone(), pc.clone(), e.root_dir.clone(), none.clone()).await.unwrap();
+    assert!(matches!(finish(remote::send_changes(r.clone(), p, none)).await, Transfer::Denied(_)), "sans sudo : refusé");
+
+    let p = remote::compare(r.clone(), pc.clone(), e.root_dir.clone(), e.sudo()).await.unwrap();
+    assert_eq!(p.changes.len(), 2);
+    ok(finish(remote::send_changes(r.clone(), p, e.sudo())).await);
+    let d = &e.root_dir;
+    assert_eq!(sh(&r, &format!("stat -c '%U %a' {d}/run.sh")).await, "root 755", "droits et propriétaire gardés");
+    assert_eq!(sh(&r, &format!("stat -c %U {d}/sous; stat -c %U {d}/sous/neuf.conf")).await, "root\nroot");
+    let p = remote::compare(r.clone(), pc, e.root_dir.clone(), e.sudo()).await.unwrap();
+    assert!(p.is_empty(), "à jour : {p:?}");
+    assert_eq!(leftovers(&r).await, before, "/tmp nettoyé");
+    // Remis comme avant pour les autres tests.
+    let clean = format!("rm -rf {d}/sous; printf '#!/bin/sh\\necho v1\\n' > {d}/run.sh");
+    r.write_cmd(&clean, d, &e.sudo()).await.unwrap();
+}

@@ -59,8 +59,24 @@ pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
         tab.files.current_upload.clear();
         tab.files.current_download = None;
         tab.files.drag_out = None;
+        tab.files.sync = None;
+        tab.tunnels.clear();
         tab.menu = None;
     }
+}
+
+/// Ouvre les tunnels de la session (en fermant ceux qui le seraient déjà).
+pub(super) fn start_tunnels(tab: &mut Tab) -> Task<Msg> {
+    tab.tunnels.clear();
+    let Some(r) = tab.files.remote() else { return Task::none() };
+    let id = tab.id;
+    let mut tasks = vec![];
+    for (i, t) in tab.session.tunnels.iter().enumerate() {
+        let (task, handle) = Task::run(remote::tunnel(r.clone(), t.clone()), move |s| Msg::Tunnel(id, i, s)).abortable();
+        tab.tunnels.push((handle.abort_on_drop(), remote::TunnelState::Opening));
+        tasks.push(task);
+    }
+    Task::batch(tasks)
 }
 
 /// Ouvre le port série de l'onglet. Le fil du port réessaie tout seul :
@@ -121,7 +137,7 @@ impl App {
                         } else {
                             tab.files.cwd.clone()
                         };
-                        return Task::batch([open_shell(tab), list(tab, dir)]);
+                        return Task::batch([open_shell(tab), list(tab, dir), start_tunnels(tab)]);
                     }
                     Err(e) => {
                         let host_key_issue = !matches!(e, ConnectError::Other(_));
@@ -158,6 +174,12 @@ impl App {
                         Ok(()) => return begin_connect(t),
                         Err(e) => t.files.status = format!("Erreur : known_hosts : {e}"),
                     }
+                }
+            }
+            Msg::Tunnel(id, i, state) => {
+                let Some(t) = self.tab_index(id) else { return Task::none() };
+                if let Some((_, s)) = self.tabs[t].tunnels.get_mut(i) {
+                    *s = state;
                 }
             }
             Msg::SerialEvent(id, e) => {

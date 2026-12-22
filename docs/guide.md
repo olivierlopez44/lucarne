@@ -11,6 +11,9 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - Mot de passe ou phrase de passe gardés **en mémoire seulement**, pour la reconnexion. Jamais sur le disque.
 
 - **Rebond SSH** (équivalent de `ProxyJump`) : dans la fiche, « Passer par un relais » choisit une autre session comme machine intermédiaire. Terminal, fichiers et reconnexion passent par elle. Le relais garde sa propre clé ou son propre mot de passe (demandé à part), et sa clé d'hôte est vérifiée comme celle de la cible. Une session qui sert de relais ne peut pas être supprimée, et Lucarne ne se connecte jamais en direct si le relais manque.
+- **Tunnels** (équivalent de `ssh -L`) : dans la fiche, « + Tunnel » relie un port du PC à une adresse vue depuis la cible. Avec `8080 → 127.0.0.1:80`, l'interface web de la carte s'ouvre sur `http://localhost:8080` ; avec une autre adresse, on atteint une machine du réseau de la cible.
+  - Ils s'ouvrent à la connexion et reviennent après une coupure. Chacun est affiché sous le nom de la session : rouge en cas de problème, avec la cause au survol. Un clic copie l'adresse.
+  - Le port n'est ouvert que pour ce PC (`127.0.0.1`), pas pour le réseau. S'il est déjà pris, Lucarne réessaie toutes les 2 s. La cible doit autoriser les tunnels (`AllowTcpForwarding`).
 
 **Sessions**
 - **Import de `~/.ssh/config`** (« Nouvelle session » → « Importer ~/.ssh/config ») : une session par `Host` nommé, avec `HostName`, `Port`, `User`, `IdentityFile`, les valeurs communes des motifs (`Host *`) et `ProxyJump`. Relancer l'import n'ajoute que les nouvelles machines. Ce qui ne marcherait pas (`ProxyCommand`, plusieurs relais, `Include`, `Match`) est écarté et signalé.
@@ -44,6 +47,10 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Double-clic** sur un fichier du PC : il est envoyé dans le dossier courant de la cible. Double-clic sur un fichier de la cible : il est récupéré dans le dossier PC du bas.
 - Si un fichier existe déjà, sur le PC **ou sur la cible**, l'appli demande avant de le remplacer.
 - **Annuler** : la croix à côté de la progression arrête le transfert et ce qui attend. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens.
+- **Synchroniser un dossier** (icône dossier avec deux flèches, à droite de « Ce PC ») : compare le dossier ouvert côté PC avec celui ouvert côté cible, sous-dossiers compris, et montre ce qui est nouveau (`+`) ou modifié (`~`). « Envoyer » n'envoie que ces fichiers, vérifiés par MD5.
+  - La comparaison porte sur la taille, puis sur le MD5 à taille égale. Sans `md5sum` sur la cible, les fichiers de même taille sont renvoyés.
+  - **Rien n'est supprimé sur la cible** : les fichiers qu'elle est seule à avoir restent, et leur nombre est affiché. Ses liens symboliques ne sont pas remplacés.
+  - Un fichier modifié **sur la cible** compte aussi comme différent : « Envoyer » le remplace par celui du PC. Regarde la liste avant.
 - Un fichier de la cible glissé **hors de la fenêtre** part vers l'explorateur Windows ou le bureau.
 - **Dossiers de départ** (cible et PC) réglables dans la fiche. Avec l'option « Reprendre les derniers dossiers utilisés », activée par défaut, chaque session rouvre là où tu t'étais arrêté.
 - **Sélection multiple** dans les deux panneaux, comme dans l'Explorateur : Ctrl+clic ajoute ou retire, Maj+clic sélectionne une plage. Une sélection se glisse, s'envoie (« Envoyer (n) » côté PC), se récupère ou se supprime d'un coup. Si des fichiers existent déjà sur le PC, l'appli propose « Tout remplacer », « Garder les miens » ou « Annuler ».
@@ -72,6 +79,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Icônes par type** : source C/C++/Rust/Python, script, config, archive, image, journal, binaire, exécutable (droit `x`).
 
 **Terminal**
+- **Recherche** (loupe au-dessus du terminal, ou **Ctrl+Maj+F**) dans tout l'historique affichable, sans tenir compte des majuscules si tu n'en tapes pas. Entrée ou ↑ remonte vers les résultats plus anciens, ↓ redescend. Échap ferme.
 - **Clic droit** : menu Copier (sélection) / Coller / Tout effacer (écran + historique)
 - **Barre de défilement** fine à droite dès qu'il y a de l'historique ; on peut la glisser
 - Les noms trop longs (fichiers, sessions, onglets, chemins de l'historique) sont **coupés avec « … »** en gardant la fin et l'extension (`Mission.Imp…x264.mkv`) ; le nom complet s'affiche au survol
@@ -125,6 +133,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 | Ctrl+W | Fermer l'onglet |
 | Ctrl+Tab / Ctrl+Maj+Tab | Onglet suivant / précédent |
 | Ctrl+F | Rechercher une session |
+| Ctrl+Maj+F | Rechercher dans le terminal |
 | F2 | Renommer (cible seulement) |
 | Suppr | Supprimer la sélection (cible seulement, avec confirmation) |
 | F5 | Actualiser cible + PC |
@@ -133,7 +142,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 | Échap | Fermer menu, boîte, fiche |
 | Tab / Maj+Tab | Champ suivant / précédent (hors terminal) |
 
-Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent au shell (nano, readline…) : utilise alors **Ctrl+Maj+T / W / F**, qui marchent partout.
+Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent au shell (nano, readline…) : utilise alors **Ctrl+Maj+T / W**, qui marchent partout. Pour chercher une session, clique d'abord hors du terminal.
 
 ## Sécurité et résilience
 
@@ -164,4 +173,6 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - Les transferts parallèles partagent une seule connexion SSH, donc un seul processus `sshd` côté cible : sur un gros fichier unique, le débit reste limité par le chiffrement sur un cœur de la cible. Plusieurs connexions en parallèle seraient la piste suivante.
 - Le suivi du `cd` a besoin de `/proc` sur la cible (Linux, BusyBox compris). Dans un `su` ou un `sudo -s`, le shell appartient à root : son dossier ne peut être lu que s'il est lisible par l'utilisateur de connexion, sinon le panneau ne bouge pas.
 - Un seul relais par session (pas de chaîne de rebonds).
+- Tunnels : TCP du PC vers la cible seulement (pas de `-R` ni de `-D`).
+- Synchronisation : du PC vers la cible seulement, sans liste d'exclusions. Des fichiers créés côté cible entre la comparaison et l'envoi ne sont pas revus.
 - Port série : testé avec un port simulé, **pas encore avec une vraie carte**. Pas de transfert de fichiers (XMODEM…), pas d'écho local, et un long collage part sans pause entre les lignes : sans contrôle de flux, une cible lente (U-Boot) peut en perdre une partie.

@@ -60,6 +60,19 @@ impl App {
             Ed::Favorite(v) => s.favorite = v,
             Ed::FollowCd(v) => s.follow_cd = v,
             Ed::Jump(v) => s.jump = v,
+            Ed::Tunnel(ed) => {
+                // Vide : 0, à compléter ; autre chose qu'un port : ignoré.
+                let port = |old: &mut u16, v: String| *old = if v.is_empty() { 0 } else { v.parse().unwrap_or(*old) };
+                let t = &mut s.tunnels;
+                match ed {
+                    TunnelEd::Add => t.push(Default::default()),
+                    TunnelEd::Remove(i) if i < t.len() => drop(t.remove(i)),
+                    TunnelEd::Port(i, v) if i < t.len() => port(&mut t[i].port, v),
+                    TunnelEd::Dest(i, v) if i < t.len() => port(&mut t[i].dest, v),
+                    TunnelEd::Host(i, v) if i < t.len() => t[i].host = v,
+                    _ => {}
+                }
+            }
             Ed::Serial(v) => {
                 let scan = v.is_some() && s.serial.is_none();
                 s.serial = v;
@@ -78,9 +91,14 @@ impl App {
                     s.jump = None;
                 }
                 // Options qui s'appliquent tout de suite aux onglets ouverts.
+                let mut tasks = vec![];
                 for t in self.tabs.iter_mut().filter(|t| !t.local && t.session.id == s.id) {
                     t.session.follow_cd = s.follow_cd;
                     t.session.use_sudo = s.use_sudo;
+                    if t.session.tunnels != s.tunnels {
+                        t.session.tunnels = s.tunnels.clone();
+                        tasks.push(start_tunnels(t));
+                    }
                     // Autre vitesse, autre port : l'onglet garde ce qu'il affiche.
                     if let (Some(link), Some(new)) = (&t.serial, &s.serial)
                         && t.session.serial.as_ref() != Some(new)
@@ -94,6 +112,7 @@ impl App {
                     None => self.store.sessions.push(s),
                 }
                 self.save_store();
+                return Task::batch(tasks);
             }
         }
         Task::none()

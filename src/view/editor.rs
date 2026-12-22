@@ -200,6 +200,7 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
             ]
             .spacing(10),
         )
+        .push(field("Tunnels", tunnel_fields(s)))
         .push(option(
             s.remember_dirs,
             "Reprendre les derniers dossiers utilisés",
@@ -231,6 +232,44 @@ fn footer(s: &Session) -> Element<'_, Msg> {
     ]
     .spacing(8)
     .align_y(Alignment::Center)
+    .into()
+}
+
+/// Ports de la cible ouverts sur le PC.
+fn tunnel_fields(s: &Session) -> Element<'static, Msg> {
+    use crate::app::TunnelEd;
+    let cell = |ph: &str, v: &str, f: fn(usize, String) -> TunnelEd, i: usize| {
+        text_input(ph, v).on_input(move |v| Msg::Editor(Ed::Tunnel(f(i, v)))).font(st::MONO).size(12).padding([7, 10]).style(st::input)
+    };
+    let port = |p: u16| if p == 0 { String::new() } else { p.to_string() };
+    let mut col = column![].spacing(6);
+    for (i, t) in s.tunnels.iter().enumerate() {
+        col = col.push(
+            row![
+                cell("8080", &port(t.port), TunnelEd::Port, i).width(80),
+                text("→").size(13).color(st::c().muted),
+                cell("127.0.0.1 (la cible)", &t.host, TunnelEd::Host, i),
+                text(":").size(13).color(st::c().muted),
+                cell("80", &port(t.dest), TunnelEd::Dest, i).width(80),
+                hint(button(icon(ic::X).size(12)).style(st::ghost).padding(6).on_press(Msg::Editor(Ed::Tunnel(TunnelEd::Remove(i)))), "Retirer ce tunnel"),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.push(
+        row![
+            button(row![icon(ic::PLUS).size(12), text("Tunnel").size(12)].spacing(6).align_y(Alignment::Center))
+                .style(st::outline)
+                .padding([5, 10])
+                .on_press(Msg::Editor(Ed::Tunnel(TunnelEd::Add))),
+            text("Port de ce PC → adresse et port vus depuis la cible. Ex. 8080 → 127.0.0.1:80 : son interface web s'ouvre sur http://localhost:8080.")
+                .size(11)
+                .color(st::c().faint),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
     .into()
 }
 

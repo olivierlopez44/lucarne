@@ -1164,3 +1164,93 @@ fn mise_a_jour_bandeau_et_redemarrage() {
     let _ = a.update(Msg::UpdateHide);
     assert!(!a.update_bar);
 }
+
+// ------------------------------------------------------------ 0.4.0
+
+#[test]
+fn recherche_dans_le_terminal() {
+    let mut a = app();
+    let _ = a.on_shortcut(Shortcut::Find);
+    assert!(a.active_tab().is_none(), "sans terminal : recherche de session");
+
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::Connect(id));
+    let _ = a.update(Msg::FindOpen);
+    assert!(a.tabs[0].find.is_none(), "terminal pas encore ouvert");
+    let (input, _keys) = tokio::sync::mpsc::unbounded_channel();
+    let (_shell, output) = tokio::sync::mpsc::unbounded_channel();
+    let _ = a.update(Msg::ShellOpened(a.tabs[0].id, Ok(ShellIo(Arc::new(Mutex::new(Some((input, output))))))));
+    let _ = a.on_shortcut(Shortcut::Find);
+    let _ = a.update(Msg::FindQuery("absent".into()));
+    assert_eq!(a.tabs[0].find.as_ref().map(|f| (f.query.as_str(), f.pos)), Some(("absent", (0, 0))));
+    let _ = a.view();
+    let _ = a.update(Msg::FindStep(iced_term::SearchStep::Older));
+    let esc = iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape);
+    let _ = a.update(Msg::Key(esc, Modifiers::empty(), true));
+    assert!(a.tabs[0].find.is_none(), "Échap ferme, même tapé dans le champ");
+}
+
+#[test]
+fn tunnels_de_la_fiche() {
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Host("10.0.0.1".into())));
+    let ed = |e| Msg::Editor(Ed::Tunnel(e));
+    let _ = a.update(ed(TunnelEd::Add));
+    let _ = a.update(ed(TunnelEd::Port(0, "8080".into())));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert!(a.editor.is_some(), "port de la cible manquant : pas enregistré");
+    let _ = a.update(ed(TunnelEd::Dest(0, "80".into())));
+    let _ = a.update(ed(TunnelEd::Dest(0, "80x".into())));
+    let _ = a.update(ed(TunnelEd::Add));
+    let _ = a.view();
+    let _ = a.update(ed(TunnelEd::Remove(1)));
+    let _ = a.update(ed(TunnelEd::Remove(7)));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    let t = &a.store.sessions[0].tunnels;
+    assert_eq!(t, &[remote::Tunnel { port: 8080, host: String::new(), dest: 80 }]);
+    assert_eq!(t[0].to_string(), "8080 → 127.0.0.1:80");
+}
+
+#[test]
+fn synchronisation_affichee_puis_annulee() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    let change = |rel: &str, new| remote::Change { rel: rel.into(), local: rel.into(), size: 3, new };
+    let plan = remote::Plan { local: "pc".into(), remote: "/opt".into(), changes: vec![change("a", true), change("b", false)], same: 4, extra: 1, ..Default::default() };
+    let _ = a.update(Msg::SyncReady(tab, Ok(plan.clone())));
+    assert!(a.tabs[0].files.sync.is_none(), "comparaison annulée entre-temps : ignorée");
+
+    let comparing = || Some(Sync::Comparing(Task::<Msg>::none().abortable().1));
+    a.tabs[0].files.sync = comparing();
+    let _ = a.view();
+    let _ = a.update(Msg::SyncReady(tab, Ok(plan.clone())));
+    assert!(matches!(&a.tabs[0].files.sync, Some(Sync::Ready(p)) if *p == plan));
+    let _ = a.view();
+
+    // Un autre transfert annulé ne fait pas perdre la comparaison affichée.
+    a.tabs[0].files.transfer = Some(("↓ x".into(), 0.1));
+    let _ = a.update(Msg::TransferCancel);
+    assert!(a.tabs[0].files.sync.is_some());
+    let _ = a.update(Msg::SyncCancel);
+    assert!(a.tabs[0].files.sync.is_none());
+
+    // Terminée : une ligne d'historique pour le dossier.
+    a.tabs[0].files.sync = Some(Sync::Sending(plan.clone()));
+    a.tabs[0].files.transfer = Some(("↑ 2 fichier(s)".into(), 0.9));
+    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("Dossier synchronisé".into()))));
+    assert!(a.tabs[0].files.sync.is_none());
+    assert_eq!((a.history[0].kind.as_str(), a.history[0].remote_path.as_str(), a.history[0].size), ("synchronisation", "/opt", 6));
+
+    // Refusée pendant l'envoi : reprise proposée via sudo.
+    a.tabs[0].files.sync = Some(Sync::Sending(plan));
+    let d = Denied { dir: "/opt".into(), user: "admin".into(), owner: "root".into() };
+    let _ = a.update(Msg::Transfer(tab, Transfer::Denied(d)));
+    assert!(matches!(a.tabs[0].files.denied, Some((_, Pending::Sync(true)))));
+
+    a.tabs[0].files.sync = comparing();
+    let _ = a.update(Msg::SyncReady(tab, Ok(Default::default())));
+    assert!(a.tabs[0].files.sync.is_none() && a.tabs[0].files.status.starts_with("Déjà à jour"));
+}

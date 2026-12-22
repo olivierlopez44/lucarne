@@ -22,19 +22,19 @@ mod updates;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use keys::{Shortcut, search_id};
+pub(crate) use keys::{Shortcut, find_id, search_id};
 pub(crate) use msg::*;
 pub(crate) use snippets::{SnippetForm, snippet_name_id};
 pub(crate) use ssh::*;
 pub(crate) use state::*;
 
-use connection::{begin_connect, open_serial, mark_lost, session_params};
+use connection::{begin_connect, open_serial, start_tunnels, mark_lost, session_params};
 use edit::{poll_edits, unsent_edits};
 use files::{list, list_local};
 use keys::pass_keys;
 use ops::{failed_pending, sudo_for};
 use terminal::{SharedLog, cwd_after, open_shell, start_local_shell, stop_log};
-use transfers::{next_upload, run_transfer, start_downloads, start_drag_out};
+use transfers::{next_upload, run_transfer, start_compare, start_downloads, start_drag_out};
 
 use crate::style;
 use iced::keyboard::Modifiers;
@@ -299,13 +299,13 @@ impl App {
             Msg::Terminal(..) | Msg::RestartShell | Msg::ShellOpened(..) | Msg::ShellCwd(..) | Msg::TermCursor(..) | Msg::TermMenuOpen
             | Msg::TermMenuClose | Msg::TermCopy | Msg::TermPaste | Msg::TermPasteText(..) | Msg::TermScrollTo(..)
             | Msg::TermClear | Msg::ToggleBroadcast | Msg::BroadcastInclude(..) | Msg::BroadcastLine(..)
-            | Msg::BroadcastSend | Msg::ToggleLog | Msg::OpenLogDir => self.update_terminal(msg),
+            | Msg::BroadcastSend | Msg::FindOpen | Msg::FindQuery(..) | Msg::FindStep(..) | Msg::FindClose | Msg::ToggleLog | Msg::OpenLogDir => self.update_terminal(msg),
             Msg::Key(..) => self.update_keys(msg),
             Msg::OpenSnippets(..) | Msg::NewSnippet | Msg::SnippetEdit(..) | Msg::RunSnippet(..)
             | Msg::SnippetConfirm(..) => self.update_snippets(msg),
             Msg::MonTick | Msg::MonSample(..) | Msg::MonOpen(..) | Msg::MonSort(..) => self.update_monitor(msg),
             Msg::Secret(..) | Msg::RelaySecret(..) | Msg::ConnectFiles | Msg::Connected(..) | Msg::TrustHost | Msg::ReplaceHostKey
-            | Msg::SerialEvent(..) | Msg::SerialPause(..) | Msg::Tick | Msg::ReconnectNow | Msg::StopReconnect => self.update_connection(msg),
+            | Msg::Tunnel(..) | Msg::SerialEvent(..) | Msg::SerialPause(..) | Msg::Tick | Msg::ReconnectNow | Msg::StopReconnect => self.update_connection(msg),
             Msg::Listed(..) | Msg::HoverFile(..) | Msg::Open(..) | Msg::Up | Msg::Refresh | Msg::PathInput(..)
             | Msg::PathSubmit | Msg::RowPress(..) | Msg::PressMove(..) | Msg::CursorLeft | Msg::HoverPane(..)
             | Msg::MouseUp | Msg::LocalListed(..) | Msg::LocalOpen(..) | Msg::LocalHover(..) | Msg::LocalUp
@@ -319,6 +319,7 @@ impl App {
             Msg::FileHovered | Msg::HoverLeft | Msg::FileDropped(..) | Msg::UploadPick | Msg::UploadPicked(..)
             | Msg::Download | Msg::DownloadTo(..) | Msg::DownloadToDir(..) | Msg::Transfer(..)
             | Msg::DownloadInto(..) | Msg::OverwriteAll | Msg::OverwriteSkip | Msg::OverwriteCancel | Msg::UploadReplace(..) | Msg::TransferCancel
+            | Msg::SyncCompare | Msg::SyncReady(..) | Msg::SyncSend | Msg::SyncCancel
             | Msg::DragOutReady(..) | Msg::DragOutDone(..) => self.update_transfers(msg),
             Msg::EditRemote
             | Msg::EditReady(..)

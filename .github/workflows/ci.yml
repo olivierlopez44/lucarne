@@ -36,6 +36,7 @@ jobs:
         run: |
           source /tmp/lucarne-target/env
           cargo test --locked
+          cargo test --locked -p iced_term --lib
           cargo build --locked --example selftest
       - name: Journaux de la cible
         if: failure()

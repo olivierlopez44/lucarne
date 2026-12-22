@@ -309,7 +309,7 @@ impl App {
                 }
             }
             Msg::CopyPath(p) => {
-                self.notify(format!("Chemin copié : {p}"));
+                self.notify(format!("Copié : {p}"));
                 return iced::clipboard::write(p);
             }
             Msg::LocalOpenSystem(name) => {

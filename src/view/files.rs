@@ -44,6 +44,7 @@ pub(super) fn view_files<'a>(
         .spacing(6)
         .align_y(Alignment::Center),
     ]
+    .push((!tab.tunnels.is_empty()).then(|| tunnels(tab)))
     .spacing(4);
 
     let body: Element<Msg> = match &f.conn {
@@ -131,6 +132,86 @@ pub(super) fn view_files<'a>(
     .into()
 }
 
+/// Tunnels ouverts avec la session ; un clic copie l'adresse à utiliser.
+fn tunnels(tab: &Tab) -> Element<'_, Msg> {
+    use lucarne::remote::TunnelState;
+    let mut chips = row![].spacing(6);
+    for (t, (_, state)) in tab.session.tunnels.iter().zip(&tab.tunnels) {
+        let (color, note) = match state {
+            TunnelState::Opening => (st::c().star, "ouverture…".to_string()),
+            TunnelState::Open => (st::c().success, format!("Ouvert sur ce PC. Clic : copier {}", t.address())),
+            TunnelState::Error(e) => (st::c().danger, e.clone()),
+        };
+        let chip = button(
+            row![icon(ic::TUNNEL).size(11).color(color), text(t.to_string()).size(11).font(st::MONO)].spacing(6).align_y(Alignment::Center),
+        )
+        .style(st::outline)
+        .padding([2, 8])
+        .on_press(Msg::CopyPath(t.address()));
+        let bubble = container(text(note).size(11.5)).padding([4, 8]).max_width(320).style(st::tooltip_box);
+        chips = chips.push(iced::widget::tooltip(chip, bubble, iced::widget::tooltip::Position::Bottom).gap(4));
+    }
+    chips.wrap().into()
+}
+
+/// Synchronisation : comparaison en cours, ou ce qui va partir.
+fn sync_box(s: &crate::app::Sync, width: f32) -> Option<Element<'_, Msg>> {
+    use crate::app::Sync;
+    let cancel = || button(text("Annuler").size(12)).style(st::outline).padding([5, 12]).on_press(Msg::SyncCancel);
+    let path = |s: String| {
+        let s = crate::fit::middle(&s, crate::fit::Face::Mono, 11.0, width, 30);
+        text(s).size(11).font(st::MONO).color(st::c().muted).wrapping(Wrapping::None)
+    };
+    let body: Element<Msg> = match s {
+        Sync::Sending(_) => return None,
+        Sync::Comparing(_) => row![text("Comparaison avec la cible…").size(12.5).width(Length::Fill), cancel()].align_y(Alignment::Center).into(),
+        Sync::Ready(p) => {
+            const SHOWN: usize = 200;
+            let mut list = column![].spacing(3);
+            for d in p.new_dirs.iter().take(SHOWN) {
+                list = list.push(text(format!("+ {d}/")).size(11).font(st::MONO).color(st::c().success));
+            }
+            for c in p.changes.iter().take(SHOWN) {
+                let (sign, color) = if c.new { ('+', st::c().success) } else { ('~', st::c().star) };
+                list = list.push(
+                    row![
+                        text(format!("{sign} {}", c.rel)).size(11).font(st::MONO).color(color).wrapping(Wrapping::WordOrGlyph).width(Length::Fill),
+                        text(remote::human_size(c.size)).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::None),
+                    ]
+                    .spacing(8),
+                );
+            }
+            let hidden = p.new_dirs.len().saturating_sub(SHOWN) + p.changes.len().saturating_sub(SHOWN);
+            if hidden > 0 {
+                list = list.push(text(format!("… et {hidden} autre(s)")).size(11).color(st::c().faint));
+            }
+            let new = p.changes.iter().filter(|c| c.new).count();
+            let mut kept = vec![format!("{} identique(s)", p.same)];
+            if p.extra > 0 {
+                kept.push(format!("{} seulement sur la cible, laissé(s)", p.extra));
+            }
+            if p.links > 0 {
+                kept.push(format!("{} lien(s) sur la cible, non remplacé(s)", p.links));
+            }
+            column![
+                text(format!("{} nouveau(x), {} modifié(s) · {}", new, p.changes.len() - new, remote::human_size(p.size()))).size(12.5).font(st::UI_MEDIUM),
+                path(format!("PC    {}", p.local.display())),
+                path(format!("cible {}", p.remote)),
+                container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO })).direction(thin_scroll())).height(Length::Fill),
+                text(kept.join(" · ")).size(11).color(st::c().muted),
+                row![
+                    button(text(format!("Envoyer ({})", p.changes.len())).size(12)).style(st::primary).padding([5, 12]).on_press(Msg::SyncSend),
+                    cancel(),
+                ]
+                .spacing(6),
+            ]
+            .spacing(8)
+            .into()
+        }
+    };
+    Some(container(body).padding(10).width(Length::Fill).style(st::notice(st::c().accent)).into())
+}
+
 /// Séparateur horizontal déplaçable (entre la cible et le PC).
 fn hsplitter<'a>(which: Split) -> Element<'a, Msg> {
     mouse_area(
@@ -196,6 +277,12 @@ pub(super) fn view_local<'a>(
             text(if connected { "glisse vers la cible ↑" } else { "" }).size(10.5).color(st::c().faint).into()
         },
     ]
+    .push(connected.then(|| {
+        hint(
+            button(icon(ic::FOLDER_SYNC).size(14)).style(st::ghost).padding(4).on_press_maybe((f.sync.is_none() && f.transfer.is_none()).then_some(Msg::SyncCompare)),
+            "Synchroniser : comparer ce dossier à celui de la cible, puis envoyer les différences",
+        )
+    }))
     .spacing(8)
     .align_y(Alignment::Center);
 
@@ -230,6 +317,14 @@ pub(super) fn view_local<'a>(
             .width(Length::Fill)
             .style(st::notice(st::c().star)),
         );
+    }
+
+    if let Some(b) = f.sync.as_ref().and_then(|s| sync_box(s, layout.files_width - 52.0)) {
+        col = col.push(b);
+        // Le résultat prend la place de la liste : le panneau est souvent court.
+        if matches!(f.sync, Some(crate::app::Sync::Ready(_))) {
+            return col.into();
+        }
     }
 
     let accepting = dragging_from == Some(Pane::Remote);
@@ -477,8 +572,9 @@ fn view_browser<'a>(
             crate::app::Pending::Download(_) => "la récupération".into(),
             crate::app::Pending::EditOpen(_) => "l'ouverture pour édition".into(),
             crate::app::Pending::Chmod(..) => "le changement de droits".into(),
+            crate::app::Pending::Sync(_) => "la synchronisation".into(),
         };
-        let reading = matches!(pending, crate::app::Pending::Download(_) | crate::app::Pending::EditOpen(_));
+        let reading = matches!(pending, crate::app::Pending::Download(_) | crate::app::Pending::EditOpen(_) | crate::app::Pending::Sync(false));
         col = col.push(
             container(
                 column![
@@ -665,7 +761,8 @@ fn file_list<'a>(
     column![container(header).padding(Padding { left: 26.0, right: 6.0, top: 0.0, bottom: 2.0 }), body].into()
 }
 
-const SIZE_COL: f32 = 50.0;
+/// « 1023.9 Ko » en 11 px, police à chasse fixe.
+const SIZE_COL: f32 = 62.0;
 const DATE_COL: f32 = 92.0;
 
 fn menu_item<'a>(ico: char, label: String, keys: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
@@ -756,6 +853,7 @@ fn entry_row<'a>(pane: Pane, e: &'a Entry, selected: bool, hovered: bool, show_d
             .font(st::MONO)
             .color(st::c().faint)
             .width(SIZE_COL)
+            .wrapping(Wrapping::None)
             .align_x(iced::alignment::Horizontal::Right),
     );
     if show_date {

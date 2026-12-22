@@ -7,6 +7,9 @@ use iced::{Background, Border, Color, Element, Font, Shadow, Theme, font};
 
 pub const INTER_BYTES: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
 pub const MONO_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf");
+pub const MONO_BOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf");
+pub const MONO_ITALIC_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Italic.ttf");
+pub const MONO_BOLD_ITALIC_BYTES: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-BoldItalic.ttf");
 pub const ICONS_BYTES: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
 
 pub const UI: Font = Font::with_name("Inter Variable");
@@ -266,6 +269,8 @@ pub mod ic {
     pub const FOLDER_OPEN: char = '\u{e247}';
     pub const PANEL_BOTTOM: char = '\u{e42c}';
     pub const EXPAND: char = '\u{e21d}';
+    pub const FOLDER_SYNC: char = '\u{e4c9}';
+    pub const TUNNEL: char = '\u{e417}';
 }
 
 /// Icône et couleur d'un fichier selon son type.

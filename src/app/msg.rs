@@ -36,10 +36,21 @@ pub(crate) enum Ed {
     Favorite(bool),
     FollowCd(bool),
     Jump(Option<u64>),
+    Tunnel(TunnelEd),
     /// Réglages du port série ; aucun : session SSH.
     Serial(Option<serial::Settings>),
     Save,
     Cancel,
+}
+
+/// Tunnels de la fiche (rang dans la liste).
+#[derive(Debug, Clone)]
+pub(crate) enum TunnelEd {
+    Add,
+    Remove(usize),
+    Port(usize, String),
+    Host(usize, String),
+    Dest(usize, String),
 }
 
 /// Réponse à un conflit d'édition (le fichier a changé sur la cible).
@@ -91,6 +102,11 @@ pub(crate) enum Msg {
     TermPaste,
     TermPasteText(u64, Option<String>),
     TermClear,
+    // Recherche dans le terminal
+    FindOpen,
+    FindQuery(String),
+    FindStep(iced_term::SearchStep),
+    FindClose,
     // Disposition
     DragStart(Split),
     DragMove(Point),
@@ -103,6 +119,8 @@ pub(crate) enum Msg {
     Connected(u64, Result<Arc<Remote>, ConnectError>),
     TrustHost,
     ReplaceHostKey,
+    /// État d'un tunnel : onglet, rang dans la session.
+    Tunnel(u64, usize, remote::TunnelState),
     SerialEvent(u64, serial::Event),
     /// Libérer le port série (`true`) ou le reprendre.
     SerialPause(bool),
@@ -174,6 +192,11 @@ pub(crate) enum Msg {
     /// Remplacer (`true`) ou non les éléments qui existent déjà sur la cible.
     UploadReplace(bool),
     TransferCancel,
+    /// Comparer le dossier affiché du PC à celui de la cible.
+    SyncCompare,
+    SyncReady(u64, Result<remote::Plan, OpError>),
+    SyncSend,
+    SyncCancel,
     Modifiers(iced::keyboard::Modifiers),
     Noop,
     // Modifier un fichier distant

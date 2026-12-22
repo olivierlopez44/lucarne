@@ -209,6 +209,7 @@ impl App {
                         term.handle(iced_term::Command::SetPassKeys(pass_keys(&self.store.snippets, &tab.session)));
                         tab.line.reset();
                         tab.shell_cwd = None;
+                        tab.find = None;
                         let focus = iced_term::TerminalView::focus(term.widget_id().clone());
                         tab.term = Some(term);
                         tab.shell_ended = false;
@@ -292,6 +293,39 @@ impl App {
                     t.menu = None;
                     if let Some(term) = t.term.as_mut() {
                         term.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::ClearAll));
+                        return iced_term::TerminalView::focus(term.widget_id().clone());
+                    }
+                }
+            }
+            Msg::FindOpen => {
+                self.close_screens();
+                self.mon_open = false;
+                if let Some(t) = self.active_tab().filter(|t| t.term.is_some()) {
+                    t.menu = None;
+                    t.find.get_or_insert_default();
+                    return Task::batch([iced::widget::operation::focus(find_id()), iced::widget::operation::select_all(find_id())]);
+                }
+            }
+            Msg::FindQuery(q) => {
+                if let Some(t) = self.active_tab()
+                    && let (Some(term), Some(f)) = (&mut t.term, &mut t.find)
+                {
+                    f.pos = term.search(&q, iced_term::SearchStep::Stay);
+                    f.query = q;
+                }
+            }
+            Msg::FindStep(step) => {
+                if let Some(t) = self.active_tab()
+                    && let (Some(term), Some(f)) = (&mut t.term, &mut t.find)
+                {
+                    f.pos = term.search(&f.query, step);
+                }
+            }
+            Msg::FindClose => {
+                if let Some(t) = self.active_tab() {
+                    t.find = None;
+                    if let Some(term) = &mut t.term {
+                        term.search("", iced_term::SearchStep::Stay);
                         return iced_term::TerminalView::focus(term.widget_id().clone());
                     }
                 }

@@ -43,6 +43,15 @@ pub enum Command {
     ScrollTo(usize),
 }
 
+/// Déplacement dans les résultats d'une recherche. Ajout Lucarne.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SearchStep {
+    /// Texte cherché modifié : on reste au même endroit si possible.
+    Stay,
+    Older,
+    Newer,
+}
+
 #[derive(Debug, Clone)]
 pub enum MouseMode {
     Sgr,
@@ -180,6 +189,8 @@ pub struct Backend {
     notifier: Sink,
     last_content: RenderableContent,
     pub(crate) url_regex: RegexSearch,
+    /// Recherche en cours dans l'écran et l'historique. Ajout Lucarne.
+    search: Option<RegexSearch>,
 }
 
 impl Backend {
@@ -212,6 +223,7 @@ impl Backend {
             terminal_size,
             cursor: cursor.clone(),
             hovered_hyperlink: None,
+            found: vec![],
         };
 
         let term = Arc::new(FairMutex::new(term));
@@ -229,6 +241,7 @@ impl Backend {
             notifier,
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
+            search: None,
         })
     }
 
@@ -253,6 +266,7 @@ impl Backend {
             terminal_size,
             cursor: cursor.clone(),
             hovered_hyperlink: None,
+            found: vec![],
         };
         let term = Arc::new(FairMutex::new(term));
 
@@ -279,6 +293,7 @@ impl Backend {
             notifier: Sink::Remote(input),
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
+            search: None,
         }
     }
 
@@ -640,6 +655,47 @@ impl Backend {
         self.last_content.cursor = cursor.clone();
         self.last_content.terminal_mode = *terminal.mode();
         self.last_content.terminal_size = self.size;
+        self.last_content.found = match &mut self.search {
+            Some(regex) => visible_regex_match_iter(terminal, regex).collect(),
+            None => vec![],
+        };
+    }
+
+    /// Cherche un texte dans l'écran et l'historique, sans tenir compte de la
+    /// casse sauf s'il contient une majuscule. Le résultat courant devient la
+    /// sélection : le terminal la décale tout seul quand il défile. Renvoie
+    /// (rang, total), (0, 0) si rien. Un texte vide arrête la recherche.
+    /// Ajout Lucarne.
+    pub fn search(&mut self, text: &str, step: SearchStep) -> (usize, usize) {
+        let term = self.term.clone();
+        let mut term = term.lock();
+        self.search = if text.is_empty() { None } else { RegexSearch::new(&escape(text)).ok() };
+        let Some(regex) = &mut self.search else { return (0, 0) };
+        let first = Point::new(term.topmost_line(), Column(0));
+        let last = Point::new(term.bottommost_line(), term.last_column());
+        let all: Vec<Match> = RegexIter::new(first, last, Direction::Right, &term, regex).collect();
+        if all.is_empty() {
+            return (0, 0);
+        }
+        let here = term.selection.as_ref().and_then(|s| s.to_range(&term)).map(|r| r.start);
+        let i = match (here, step) {
+            // Rien encore : le plus récent, en bas.
+            (None, _) => all.len() - 1,
+            (Some(p), SearchStep::Stay) => all.iter().rposition(|m| *m.start() <= p).unwrap_or(0),
+            (Some(p), SearchStep::Older) => all.iter().rposition(|m| *m.start() < p).unwrap_or(all.len() - 1),
+            (Some(p), SearchStep::Newer) => all.iter().position(|m| *m.start() > p).unwrap_or(0),
+        };
+        let (start, end) = (*all[i].start(), *all[i].end());
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        term.selection = Some(selection);
+        let offset = term.grid().display_offset() as i32;
+        let lines = term.screen_lines() as i32;
+        if !(0..lines).contains(&(start.line.0 + offset)) {
+            let want = (lines / 2 - start.line.0).clamp(0, term.grid().history_size() as i32);
+            term.scroll_display(Scroll::Delta(want - offset));
+        }
+        (i + 1, all.len())
     }
 
     pub fn renderable_content(&self) -> &RenderableContent {
@@ -658,6 +714,18 @@ impl Backend {
             .find(|rm| rm.contains(&point));
         x
     }
+}
+
+/// Texte cherché tel quel, sans sens particulier pour l'expression régulière.
+fn escape(text: &str) -> String {
+    text.chars().fold(String::new(), |mut out, c| {
+        // Pas toute la ponctuation : « \< » veut dire « début de mot ».
+        if r"\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+        out
+    })
 }
 
 /// Copied from alacritty/src/display/hint.rs:
@@ -682,6 +750,8 @@ fn visible_regex_match_iter<'a>(
 pub struct RenderableContent {
     pub grid: Grid<Cell>,
     pub hovered_hyperlink: Option<RangeInclusive<Point>>,
+    /// Résultats de recherche visibles. Ajout Lucarne.
+    pub found: Vec<Match>,
     pub selectable_range: Option<SelectionRange>,
     pub cursor: Cell,
     pub terminal_mode: TermMode,
@@ -693,6 +763,7 @@ impl Default for RenderableContent {
         Self {
             grid: Grid::new(0, 0, 0),
             hovered_hyperlink: None,
+            found: vec![],
             selectable_range: None,
             cursor: Cell::default(),
             terminal_mode: TermMode::empty(),
@@ -715,5 +786,54 @@ pub struct EventProxy(mpsc::Sender<Event>);
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         let _ = self.0.blocking_send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Terminal de 80×24 qui a affiché `text`.
+    fn backend(text: &str) -> Backend {
+        let (events, rx) = mpsc::channel(100);
+        std::mem::forget(rx);
+        let (input, _) = mpsc::unbounded_channel();
+        let (tx, output) = mpsc::unbounded_channel();
+        let mut b = Backend::new_remote(events, input, output);
+        drop(tx);
+        b.handle(Command::Resize(Some(Size::new(80.0, 24.0)), Some(Size::new(1.0, 1.0))));
+        let mut parser: alacritty_terminal::vte::ansi::Processor = alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut *b.term.lock(), text.as_bytes());
+        b
+    }
+
+    #[test]
+    fn recherche_dans_l_historique() {
+        let mut log: String = (0..200).map(|i| format!("ligne {i}\r\n")).collect();
+        log.insert_str(0, "Error: premiere\r\n");
+        log.push_str("error: derniere\r\n");
+        let mut b = backend(&log);
+        assert_eq!(b.search("error", SearchStep::Stay), (2, 2), "le plus récent d'abord");
+        assert_eq!(b.scroll_state().0, 0, "déjà visible : la vue ne bouge pas");
+        b.sync();
+        assert_eq!(b.last_content.found.len(), 1, "surligné : seulement ce qui est visible");
+        assert_eq!(b.search("error", SearchStep::Older), (1, 2));
+        assert_eq!(b.selection_text().as_deref(), Some("Error"));
+        assert_eq!(b.scroll_state().0, b.scroll_state().1, "remonté tout en haut");
+        assert_eq!(b.search("error", SearchStep::Older), (2, 2), "on boucle");
+        assert_eq!(b.search("error", SearchStep::Newer), (1, 2));
+        assert_eq!(b.search("Error", SearchStep::Stay), (1, 1), "majuscule : casse respectée");
+        assert_eq!(b.search("absent", SearchStep::Stay), (0, 0));
+        assert_eq!(b.search("", SearchStep::Stay), (0, 0));
+        b.sync();
+        assert!(b.last_content.found.is_empty());
+    }
+
+    #[test]
+    fn recherche_de_texte_brut_et_sur_deux_lignes() {
+        let mut b = backend(&format!("a.b* [x] (1+1) C:\\tmp a_b <v>\r\naxb\r\n{}FIN", "-".repeat(79)));
+        for q in ["a.b*", "<v>", "[x]", "(1+1)", "C:\\tmp", "a_b", "-fin"] {
+            assert_eq!(b.search(q, SearchStep::Stay), (1, 1), "{q}");
+        }
     }
 }

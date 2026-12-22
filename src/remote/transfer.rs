@@ -65,14 +65,25 @@ pub fn upload_many(remote: Arc<Remote>, locals: Vec<PathBuf>, remote_dir: String
 }
 
 /// Dossier temporaire de la cible, supprimé même si l'envoi est annulé.
-struct TmpDir {
+pub(super) struct TmpDir {
     remote: Arc<Remote>,
     cleanup: Option<String>,
     rt: tokio::runtime::Handle,
 }
 
 impl TmpDir {
-    async fn remove(mut self) {
+    /// Crée un dossier dans /tmp ; renvoie aussi son chemin.
+    pub(super) async fn create(remote: &Arc<Remote>) -> Result<(Self, String), OpError> {
+        let tmp = remote.run("mktemp -d /tmp/lucarne.XXXXXX").await?;
+        let dir = String::from_utf8_lossy(&tmp.stdout).trim().to_string();
+        if tmp.code != Some(0) || dir.is_empty() {
+            return Err(OpError::Msg(format!("impossible de créer un dossier dans /tmp : {}", tmp.stderr.trim())));
+        }
+        let cleanup = Some(format!("rm -rf -- {}", quote(&dir)));
+        Ok((Self { remote: remote.clone(), cleanup, rt: tokio::runtime::Handle::current() }, dir))
+    }
+
+    pub(super) async fn remove(mut self) {
         if let Some(cmd) = self.cleanup.take() {
             let _ = self.remote.run(&cmd).await;
         }
@@ -88,27 +99,22 @@ impl Drop for TmpDir {
     }
 }
 
+/// Vérification préalable : évite d'envoyer 50 Mo pour rien.
+pub(super) async fn check_writable(remote: &Remote, dir: &str) -> Result<(), OpError> {
+    match remote.run(&format!("[ -w {} ]", quote(dir))).await?.code {
+        Some(0) => Ok(()),
+        _ => Err(OpError::Denied(remote.diagnose(dir).await)),
+    }
+}
+
 async fn upload_any(remote: &Arc<Remote>, locals: &[PathBuf], remote_dir: &str, sudo: &Sudo, out: &Out) -> Result<String, OpError> {
     if !sudo.enabled {
-        // Vérification préalable : évite d'envoyer 50 Mo pour rien.
-        let check = remote.run(&format!("[ -w {} ]", quote(remote_dir))).await?;
-        if check.code != Some(0) {
-            return Err(OpError::Denied(remote.diagnose(remote_dir).await));
-        }
+        check_writable(remote, remote_dir).await?;
         return Ok(upload_inner(remote, locals, remote_dir, out).await?);
     }
 
     let names = locals.iter().map(|l| file_name(l)).collect::<Result<Vec<_>, _>>()?;
-    let tmp = remote.run("mktemp -d /tmp/lucarne.XXXXXX").await?;
-    let tmp_dir = String::from_utf8_lossy(&tmp.stdout).trim().to_string();
-    if tmp.code != Some(0) || tmp_dir.is_empty() {
-        return Err(OpError::Msg(format!("impossible de créer un dossier dans /tmp : {}", tmp.stderr.trim())));
-    }
-    let guard = TmpDir {
-        remote: remote.clone(),
-        cleanup: Some(format!("rm -rf -- {}", quote(&tmp_dir))),
-        rt: tokio::runtime::Handle::current(),
-    };
+    let (guard, tmp_dir) = TmpDir::create(remote).await?;
     let sent = match upload_inner(remote, locals, &tmp_dir, out).await {
         Ok(m) => m,
         Err(e) => {
@@ -139,7 +145,7 @@ pub const PARALLEL: usize = 4;
 /// Intervalle minimal entre deux messages de progression vers l'interface.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
-type Out = iced::futures::channel::mpsc::Sender<Transfer>;
+pub(super) type Out = iced::futures::channel::mpsc::Sender<Transfer>;
 
 /// Compteur d'octets partagé par des transferts parallèles. Prévient
 /// l'interface au plus toutes les `PROGRESS_EVERY` (à 100 Mo/s, un message
@@ -152,7 +158,7 @@ pub(super) struct Meter {
 }
 
 impl Meter {
-    fn new(total: u64, out: Out) -> Self {
+    pub(super) fn new(total: u64, out: Out) -> Self {
         Self { done: AtomicU64::new(0), total, last: Mutex::new(None), out }
     }
 
@@ -177,7 +183,7 @@ impl Meter {
     }
 
     /// Dernière progression (100 %), même si elle tombe entre deux envois.
-    async fn flush(&self) {
+    pub(super) async fn flush(&self) {
         let done = self.done.load(Ordering::Relaxed);
         let _ = self.out.clone().send(Transfer::Progress { done, total: self.total }).await;
     }
@@ -189,7 +195,7 @@ pub struct Tree {
     pub dirs: Vec<String>,
     pub files: Vec<(String, u64)>,
     /// Liens symboliques, ignorés (risque de boucle ou de sortir du dossier).
-    pub links: usize,
+    pub links: Vec<String>,
 }
 
 /// Script de listage récursif, compatible BusyBox : trois sections
@@ -230,7 +236,7 @@ pub fn parse_tree(text: &str) -> Tree {
                 let rel = |p: &str| p.strip_prefix("./").filter(|r| safe_rel(r)).map(str::to_string);
                 match section {
                     'd' => t.dirs.extend(rel(line)),
-                    'l' => t.links += usize::from(rel(line).is_some()),
+                    'l' => t.links.extend(rel(line)),
                     'f' => {
                         if let Some((size, path)) = line.split_once(' ')
                             && let Some(r) = rel(path) {
@@ -255,7 +261,7 @@ pub(super) type LocalFile = (String, PathBuf, u64);
 
 /// Contenu d'un dossier du PC : dossiers puis fichiers (relatifs, avec `/`).
 /// Les liens vers des dossiers sont ignorés (boucles possibles).
-fn walk_local(root: &std::path::Path) -> Result<(Vec<String>, Vec<LocalFile>), String> {
+pub(super) fn walk_local(root: &std::path::Path) -> Result<(Vec<String>, Vec<LocalFile>), String> {
     let (mut dirs, mut files) = (vec![], vec![]);
     let mut todo = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, rel)) = todo.pop() {
@@ -337,7 +343,7 @@ async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: 
 
 /// `mkdir -p` de nombreux dossiers, par paquets (ligne de commande bornée
 /// sur les petites cibles).
-async fn mkdirs(remote: &Remote, paths: &[String]) -> Result<(), String> {
+pub(super) async fn mkdirs(remote: &Remote, paths: &[String]) -> Result<(), String> {
     let mut batch = String::new();
     for (i, p) in paths.iter().enumerate() {
         batch.push(' ');
@@ -352,11 +358,31 @@ async fn mkdirs(remote: &Remote, paths: &[String]) -> Result<(), String> {
 
 /// Un fichier à envoyer. `chosen` : choisi lui-même (son MD5 est signalé),
 /// et non trouvé dans un dossier envoyé.
-struct Send {
-    local: PathBuf,
-    dest: String,
-    size: u64,
-    chosen: bool,
+pub(super) struct Send {
+    pub(super) local: PathBuf,
+    pub(super) dest: String,
+    pub(super) size: u64,
+    pub(super) chosen: bool,
+}
+
+/// Envoie des fichiers, `PARALLEL` à la fois ; renvoie le nombre de fichiers
+/// que la cible n'a pas pu vérifier.
+pub(super) async fn send_files(remote: &Remote, files: Vec<Send>, meter: &Meter, out: &Out) -> Result<usize, String> {
+    let mut unverified = 0;
+    let mut jobs = stream::iter(files.into_iter().map(|f| async move {
+        send_file(remote, &f.local, &f.dest, meter).await.map(|(md5, check)| (f, md5, check))
+    }))
+    .buffer_unordered(PARALLEL);
+    while let Some(r) = jobs.next().await {
+        let (f, md5, check) = r?;
+        if f.chosen {
+            let _ = out.clone().send(Transfer::Hashed(f.local, md5)).await;
+        }
+        if let Check::Unverified = check {
+            unverified += 1;
+        }
+    }
+    Ok(unverified)
 }
 
 async fn upload_inner(remote: &Remote, locals: &[PathBuf], remote_dir: &str, out: &Out) -> Result<String, String> {
@@ -399,22 +425,7 @@ async fn upload_inner(remote: &Remote, locals: &[PathBuf], remote_dir: &str, out
     if !dirs.is_empty() {
         mkdirs(remote, &dirs).await?;
     }
-    {
-        let meter = &meter;
-        let mut jobs = stream::iter(files.into_iter().map(|f| async move {
-            send_file(remote, &f.local, &f.dest, meter).await.map(|(md5, check)| (f, md5, check))
-        }))
-        .buffer_unordered(PARALLEL);
-        while let Some(r) = jobs.next().await {
-            let (f, md5, check) = r?;
-            if f.chosen {
-                let _ = out.clone().send(Transfer::Hashed(f.local, md5)).await;
-            }
-            if let Check::Unverified = check {
-                unverified += 1;
-            }
-        }
-    }
+    unverified += send_files(remote, files, &meter, out).await?;
     meter.flush().await;
     Ok(upload_message(locals, count, total, unverified))
 }
@@ -430,6 +441,10 @@ fn upload_message(locals: &[PathBuf], count: usize, total: u64, unverified: usiz
         [one] => format!("{}/ envoyé ({count} fichier{s}, {size})", name(one)),
         many => format!("{} éléments envoyés ({count} fichier{s}, {size})", many.len()),
     };
+    verified(what, count, unverified)
+}
+
+pub(super) fn verified(what: String, count: usize, unverified: usize) -> String {
     match unverified {
         0 if count > 0 => format!("{what} · MD5 vérifié ✓"),
         0 => what,
@@ -557,7 +572,7 @@ async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out)
         }
         let tree = remote.tree(&it.remote, sudo).await?;
         dirs += 1 + tree.dirs.len();
-        links += tree.links;
+        links += tree.links.len();
         let mk = |p: &std::path::Path| std::fs::create_dir_all(p).map_err(|e| OpError::Msg(format!("{} : {e}", p.display())));
         mk(&it.local)?;
         let mut names = LocalTree::new(&it.local, cfg!(windows));
@@ -716,7 +731,7 @@ mod tests {
         let t = parse_tree(out);
         assert_eq!(t.dirs, vec!["a b", "a b/vide"]);
         assert_eq!(t.files, vec![("a b/x y.txt".to_string(), 5), ("-tiret".to_string(), 0)]);
-        assert_eq!(t.links, 1);
+        assert_eq!(t.links.len(), 1);
         let base = std::path::Path::new("base");
         assert_eq!(local_join(base, "a b/x y.txt"), base.join("a b").join("x y.txt"));
     }
@@ -794,7 +809,7 @@ mod tests {
                 vec![("-tiret".into(), 0), (".cache".into(), 2), ("a b/x y.txt".into(), 1234), ("l'eau/*".into(), 6)],
                 "[{name}]"
             );
-            assert_eq!(t.links, 1, "[{name}]");
+            assert_eq!(t.links.len(), 1, "[{name}]");
         }
         for (name, sh) in shells() {
             let (code, _, _) = run_sh(sh, &tree_script("/n/existe/pas"), b"");

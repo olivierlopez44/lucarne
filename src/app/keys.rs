@@ -61,6 +61,8 @@ pub(crate) enum Shortcut {
     NextTab,
     PrevTab,
     Search,
+    /// Dans le terminal ; sans terminal, dans les sessions.
+    Find,
     Rename,
     Delete,
     Refresh,
@@ -93,7 +95,7 @@ pub(super) fn shortcut(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers, 
         (_, Some("t")) if ctrl && shift => return Some(Shortcut::NewSession),
         (_, Some("l")) if ctrl && shift => return Some(Shortcut::LocalTerminal),
         (_, Some("w")) if ctrl && shift => return Some(Shortcut::CloseTab),
-        (_, Some("f")) if ctrl && shift => return Some(Shortcut::Search),
+        (_, Some("f")) if ctrl && shift => return Some(Shortcut::Find),
         (Key::Named(Named::Tab), _) if ctrl => return Some(if shift { Shortcut::PrevTab } else { Shortcut::NextTab }),
         (_, Some("=" | "+")) if ctrl => return Some(Shortcut::ZoomIn),
         (_, Some("-")) if ctrl => return Some(Shortcut::ZoomOut),
@@ -117,6 +119,11 @@ pub(super) fn shortcut(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers, 
     }
 }
 
+/// Champ de recherche du terminal.
+pub(crate) fn find_id() -> iced::widget::Id {
+    iced::widget::Id::new("recherche-terminal")
+}
+
 /// Champ de recherche des sessions (pour Ctrl+F).
 pub(crate) fn search_id() -> iced::widget::Id {
     iced::widget::Id::new("recherche-sessions")
@@ -138,7 +145,8 @@ impl App {
                 let j = if sc == Shortcut::NextTab { (i + 1) % n } else { (i + n - 1) % n };
                 return self.update(Msg::SelectTab(j));
             }
-            Shortcut::Search => {
+            Shortcut::Find if self.active_tab().is_some_and(|t| t.term.is_some()) => return self.update(Msg::FindOpen),
+            Shortcut::Search | Shortcut::Find => {
                 self.store.layout.compact = false;
                 return iced::widget::operation::focus(search_id());
             }
@@ -205,7 +213,12 @@ impl App {
                     }
                     return Task::none();
                 }
-                // 2. Raccourci d'une commande favorite de la session affichée.
+                // 2. Échap ferme la recherche du terminal, même tapé dans son champ.
+                let find = self.active_tab().is_some_and(|t| t.find.is_some());
+                if find && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
+                    return self.update(Msg::FindClose);
+                }
+                // 3. Raccourci d'une commande favorite de la session affichée.
                 if !self.snippets_open && self.editor.is_none()
                     && let (Some(k), Some(t)) = (key_spec(&key, mods), self.active.and_then(|a| self.tabs.get(a))) {
                         let hit = lucarne::snippets::for_session(&self.store.snippets, &t.session)
@@ -216,7 +229,7 @@ impl App {
                             return self.update(Msg::RunSnippet(id));
                         }
                     }
-                // 3. Raccourcis de l'appli.
+                // 4. Raccourcis de l'appli.
                 if let Some(sc) = shortcut(&key, mods, captured) {
                     return self.on_shortcut(sc);
                 }

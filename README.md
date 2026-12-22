@@ -43,6 +43,12 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 - **Gestion du dossier `.ssh`** : hôtes connus et machines du fichier `config`.
 - **Mise à jour automatique** au démarrage, désactivable. Les versions 0.1.0 et 0.2.0 se remplacent à la main une dernière fois.
 
+**Nouveau dans la 0.4.0** :
+
+- **Synchroniser un dossier** du PC vers la cible : Lucarne montre ce qui a changé et n'envoie que ça. Rien n'est supprimé sur la cible.
+- **Tunnels SSH** : l'interface web d'une carte s'ouvre sur `localhost`, et revient après une coupure.
+- **Recherche dans le terminal** (Ctrl+Maj+F).
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images

@@ -23,6 +23,21 @@ pub(crate) struct KeyAssist {
     pub(crate) result: Option<Result<String, String>>,
 }
 
+/// Recherche dans le terminal : texte, et (rang, total) du résultat courant.
+#[derive(Debug, Default)]
+pub(crate) struct Find {
+    pub(crate) query: String,
+    pub(crate) pos: (usize, usize),
+}
+
+/// Synchronisation du dossier du PC vers la cible.
+pub(crate) enum Sync {
+    /// La lâcher arrête la comparaison.
+    Comparing(#[allow(dead_code)] iced::task::Handle),
+    Ready(remote::Plan),
+    Sending(remote::Plan),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) enum Pane {
     #[default]
@@ -91,6 +106,10 @@ pub(crate) struct Tab {
     pub(crate) line: lucarne::snippets::LineTracker,
     /// Dernier dossier connu du shell (option « suivre le terminal »).
     pub(crate) shell_cwd: Option<String>,
+    /// Recherche ouverte dans le terminal.
+    pub(crate) find: Option<Find>,
+    /// Tunnels de la session ; lâcher la tâche ferme le port.
+    pub(crate) tunnels: Vec<(iced::task::Handle, remote::TunnelState)>,
 }
 
 impl Tab {
@@ -116,6 +135,8 @@ impl Tab {
             mon: Default::default(),
             line: Default::default(),
             shell_cwd: None,
+            find: None,
+            tunnels: vec![],
         }
     }
 
@@ -143,6 +164,8 @@ pub(crate) enum Pending {
     /// Ouverture pour édition : (nom dans le dossier courant).
     EditOpen(String),
     Chmod(Vec<String>, String),
+    /// Synchronisation refusée : pendant l'envoi (`true`) ou la comparaison.
+    Sync(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -226,6 +249,7 @@ pub(crate) struct Files {
     pub(crate) hashes: Vec<(PathBuf, String)>,
     /// Glisser vers l'explorateur en préparation (fichier en cours de copie locale).
     pub(crate) drag_out: Option<DragOut>,
+    pub(crate) sync: Option<Sync>,
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +302,14 @@ impl Files {
     pub(crate) fn remote(&self) -> Option<Arc<Remote>> {
         match &self.conn {
             Conn::Ready(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+    /// La synchronisation en cours d'envoi, qui se termine (une comparaison
+    /// affichée en attendant un autre transfert n'est pas concernée).
+    pub(crate) fn take_sending(&mut self) -> Option<remote::Plan> {
+        match self.sync.take_if(|s| matches!(s, Sync::Sending(_))) {
+            Some(Sync::Sending(p)) => Some(p),
             _ => None,
         }
     }

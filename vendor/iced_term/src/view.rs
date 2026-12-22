@@ -507,19 +507,22 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 }
 
                 // Handle dim, inverse, and selected text
-                if indexed
-                    .cell
-                    .flags
-                    .intersects(cell::Flags::DIM | cell::Flags::DIM_BOLD)
-                {
+                // Pas DIM_BOLD : il contient le bit du gras.
+                if indexed.cell.flags.contains(cell::Flags::DIM) {
                     fg.a *= 0.7;
                 }
-                if indexed.cell.flags.contains(cell::Flags::INVERSE)
-                    || content
-                        .selectable_range
-                        .is_some_and(|r| r.contains(indexed.point))
+                let selected = content
+                    .selectable_range
+                    .is_some_and(|r| r.contains(indexed.point));
+                if indexed.cell.flags.contains(cell::Flags::INVERSE) || selected
                 {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                // Autres résultats de la recherche (le courant est la
+                // sélection). Ajout Lucarne.
+                if !selected && content.found.iter().any(|m| m.contains(&indexed.point)) {
+                    fg = default_bg;
+                    bg = self.term.theme.get_color(ansi::Color::Named(NamedColor::Yellow));
                 }
 
                 // Batch draw backgrounds: skip default background (container already paints it)
@@ -595,11 +598,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     }
                     // Resolve font style (bold/italic) from cell flags
                     let mut font = self.term.font.font_type;
-                    if indexed
-                        .cell
-                        .flags
-                        .intersects(cell::Flags::BOLD | cell::Flags::DIM_BOLD)
-                    {
+                    if indexed.cell.flags.contains(cell::Flags::BOLD) {
                         font.weight = FontWeight::Bold;
                     }
                     if indexed.cell.flags.contains(cell::Flags::ITALIC) {

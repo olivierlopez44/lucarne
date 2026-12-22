@@ -57,6 +57,9 @@ pub struct Session {
     /// Session sur un port série : les champs SSH ne servent pas.
     #[serde(default)]
     pub serial: Option<crate::serial::Settings>,
+    /// Ports de la cible ouverts sur le PC pendant la connexion.
+    #[serde(default)]
+    pub tunnels: Vec<crate::remote::Tunnel>,
 }
 
 fn yes() -> bool {
@@ -109,6 +112,7 @@ impl Session {
             follow_cd: false,
             jump: None,
             serial: None,
+            tunnels: vec![],
         }
     }
 
@@ -141,7 +145,7 @@ impl Session {
     pub fn is_complete(&self) -> bool {
         match &self.serial {
             Some(s) => !s.port.trim().is_empty() && s.baud > 0,
-            None => !self.host.trim().is_empty() && self.port != 0,
+            None => !self.host.trim().is_empty() && self.port != 0 && self.tunnels.iter().all(|t| t.is_complete()),
         }
     }
 }

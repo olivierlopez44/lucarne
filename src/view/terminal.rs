@@ -1,7 +1,8 @@
 //! Colonne du terminal : barre d'outils, bandeaux, écran, menu clic droit.
 
 use super::*;
-use iced::widget::{Space, button, column, container, mouse_area, row, stack, text};
+use iced::widget::{Space, button, column, container, mouse_area, row, stack, text, text_input};
+use iced_term::SearchStep;
 
 pub(super) fn view_terminal<'a>(
     tab: &'a Tab,
@@ -175,12 +176,15 @@ pub(super) fn view_terminal<'a>(
         },
         Space::new().width(Length::Fill),
         free,
+        hint(button(icon(ic::SEARCH).size(13)).style(st::ghost).padding(5).on_press_maybe(tab.term.is_some().then_some(Msg::FindOpen)), "Rechercher dans le terminal (Ctrl+Maj+F)"),
         log_btn,
         hint(button(icon(ic::ERASER).size(13)).style(st::ghost).padding(5).on_press(Msg::TermClear), "Tout effacer (écran + historique)"),
     ]
     .spacing(4)
     .align_y(Alignment::Center);
 
+    // La recherche prend la place des commandes favorites, à la même hauteur.
+    let snippet_bar = tab.find.as_ref().map_or(snippet_bar, find_bar);
     // Hauteurs fixes : si le terminal change de taille, le shell (BusyBox
     // surtout) redessine son invite sur une nouvelle ligne.
     let mut col = column![toolbar, container(snippet_bar).height(26).clip(true)].spacing(8).height(Length::Fill);
@@ -205,6 +209,34 @@ pub(super) fn view_terminal<'a>(
         .height(Length::Fill)
         .style(st::bg(st::c().bg_term))
         .into()
+}
+
+fn find_bar(f: &crate::app::Find) -> Element<'_, Msg> {
+    let step = |ico: char, label: &'static str, s: SearchStep| {
+        hint(button(icon(ico).size(12)).style(st::ghost).padding(5).on_press_maybe((f.pos.1 > 0).then_some(Msg::FindStep(s))), label)
+    };
+    let count = match f.pos {
+        _ if f.query.is_empty() => String::new(),
+        (_, 0) => "aucun résultat".into(),
+        (i, n) => format!("{i} / {n}"),
+    };
+    row![
+        icon(ic::SEARCH).size(13).color(st::c().muted),
+        text_input("Rechercher dans le terminal et son historique", &f.query)
+            .id(crate::app::find_id())
+            .on_input(Msg::FindQuery)
+            .on_submit(Msg::FindStep(SearchStep::Older))
+            .size(12)
+            .padding([4, 8])
+            .style(st::input),
+        text(count).size(11.5).color(if f.pos.1 == 0 { st::c().danger } else { st::c().muted }).wrapping(Wrapping::None),
+        step(ic::ARROW_UP, "Plus ancien (Entrée)", SearchStep::Older),
+        step(ic::ARROW_DOWN, "Plus récent", SearchStep::Newer),
+        hint(button(icon(ic::X).size(12)).style(st::ghost).padding(5).on_press(Msg::FindClose), "Fermer (Échap)"),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn term_menu<'a>(has_selection: bool) -> Element<'a, Msg> {

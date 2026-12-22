@@ -139,7 +139,8 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         ("Ctrl+Maj+L", "Terminal local (shell du PC)"),
         ("Ctrl+W  /  Ctrl+Maj+W", "Fermer l'onglet"),
         ("Ctrl+Tab  /  Ctrl+Maj+Tab", "Onglet suivant / précédent"),
-        ("Ctrl+F  /  Ctrl+Maj+F", "Rechercher une session"),
+        ("Ctrl+Maj+F", "Rechercher dans le terminal"),
+        ("Ctrl+F", "Rechercher une session"),
         ("F2", "Renommer (cible)"),
         ("Suppr", "Supprimer la sélection (cible)"),
         ("F5", "Actualiser les deux panneaux"),
@@ -174,7 +175,7 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
             .color(st::c().muted),
         st::caption("Raccourcis clavier"),
         list,
-        text("Dans le terminal, Ctrl+T, Ctrl+W, Ctrl+F et Suppr restent au shell : utilise alors les variantes avec Maj.").size(11).color(st::c().faint),
+        text("Dans le terminal, Ctrl+T, Ctrl+W, Ctrl+F et Suppr restent au shell : utilise alors Ctrl+Maj+T et Ctrl+Maj+W.").size(11).color(st::c().faint),
         st::caption("Composants libres"),
         text("iced · iced_term / Alacritty (MIT) · russh (Apache-2.0) · serialport (MPL-2.0) · Inter, JetBrains Mono (OFL) · Lucide (ISC)").size(11.5).color(st::c().muted),
         row![

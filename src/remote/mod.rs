@@ -28,12 +28,16 @@ mod hosts;
 mod keys;
 #[cfg(test)]
 mod testutil;
+mod sync;
 mod transfer;
+mod tunnel;
 
 pub use archive::unpack_script;
 pub use cwd::shell_cwd_script;
 pub use hosts::{KnownHost, find_known_hosts, learn_known_hosts_in, list_known_hosts, remove_known_host, trust_host, replace_host_key, replace_host_key_in};
 pub use keys::{ensure_key, install_key_script, install_key};
+pub use sync::{Change, Plan, compare, send_changes};
+pub use tunnel::{Tunnel, TunnelState, tunnel};
 pub use transfer::{
     Fetch, PARALLEL, Tree, download, download_items, download_many, md5_file, parse_tree, sudo_move_script, tree_script, upload, upload_cmd,
     upload_many,

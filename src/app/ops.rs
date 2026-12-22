@@ -20,6 +20,9 @@ pub(super) fn sudo_for_parts(s: &Session, now: bool, pw: &Option<String>, login:
 pub(super) fn failed_pending(tab: &mut Tab) -> Option<Pending> {
     tab.files.transfer = None;
     tab.files.transfer_task = None;
+    if tab.files.take_sending().is_some() {
+        return Some(Pending::Sync(true));
+    }
     if let Some(p) = tab.files.current_download.take() {
         return Some(p);
     }
@@ -50,6 +53,7 @@ fn run_pending(tab: &mut Tab, p: Pending) -> Task<Msg> {
             Task::none()
         }
         Pending::Download(items) => start_downloads(tab, items),
+        Pending::Sync(_) => start_compare(tab),
         Pending::EditOpen(name) => {
             tab.files.selected = vec![name];
             Task::done(Msg::EditRemote)

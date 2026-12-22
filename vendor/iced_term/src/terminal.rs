@@ -98,6 +98,13 @@ impl Terminal {
         self.backend.scroll_state()
     }
 
+    /// Cherche un texte dans l'écran et l'historique (voir `Backend::search`).
+    pub fn search(&mut self, text: &str, step: backend::SearchStep) -> (usize, usize) {
+        let found = self.backend.search(text, step);
+        self.sync_and_redraw();
+        found
+    }
+
     /// Un programme plein écran (vi, nano, top, less…) est affiché.
     pub fn is_alt_screen(&self) -> bool {
         self.backend

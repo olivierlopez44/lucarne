@@ -98,6 +98,20 @@ pub(super) fn next_upload(tab: &mut Tab) -> Task<Msg> {
     run_transfer(tab, remote::upload_many(r, paths, dir, sudo), move |x| Msg::Transfer(id, x))
 }
 
+/// Compare le dossier affiché du PC à celui de la cible.
+pub(super) fn start_compare(tab: &mut Tab) -> Task<Msg> {
+    let Some(r) = tab.files.remote() else { return Task::none() };
+    if tab.files.transfer.is_some() {
+        tab.files.status = "Un transfert est déjà en cours".into();
+        return Task::none();
+    }
+    let id = tab.id;
+    let work = remote::compare(r, tab.files.local_dir.clone(), tab.files.cwd.clone(), sudo_for(tab));
+    let (task, handle) = Task::perform(work, move |res| Msg::SyncReady(id, res)).abortable();
+    tab.files.sync = Some(Sync::Comparing(handle.abort_on_drop()));
+    task
+}
+
 /// Glisser un fichier de la cible vers l'explorateur : copie locale
 /// temporaire, puis glisser natif du système.
 pub(super) fn start_drag_out(tab: &mut Tab, names: Vec<String>) -> Task<Msg> {
@@ -318,6 +332,9 @@ impl App {
                                 items.push(("récupération", d.remote.clone(), d.name.clone(), d.size, None));
                             }
                         }
+                        if let Some(p) = f.take_sending() {
+                            items.push(("synchronisation", p.remote.clone(), file_name(&p.local), p.size(), None));
+                        }
                         f.current_upload.clear();
                         f.current_download = None;
                         f.hashes.clear();
@@ -398,7 +415,7 @@ impl App {
             Msg::TransferCancel => {
                 if let Some(t) = self.active_tab().filter(|t| t.files.transfer.is_some()) {
                     let f = &mut t.files;
-                    let upload = !f.current_upload.is_empty();
+                    let upload = !f.current_upload.is_empty() || f.take_sending().is_some();
                     f.transfer_task = None;
                     f.transfer = None;
                     f.rate = None;
@@ -413,6 +430,50 @@ impl App {
                     }
                     let dir = t.files.local_dir.clone();
                     return list_local(t, dir);
+                }
+            }
+            Msg::SyncCompare => {
+                if let Some(t) = self.active_tab() {
+                    return start_compare(t);
+                }
+            }
+            Msg::SyncReady(id, res) => {
+                let Some(i) = self.tab_index(id) else { return Task::none() };
+                let f = &mut self.tabs[i].files;
+                // Annulée entre-temps.
+                if !matches!(f.sync, Some(Sync::Comparing(_))) {
+                    return Task::none();
+                }
+                f.sync = None;
+                match res {
+                    Ok(p) if p.is_empty() => f.status = format!("Déjà à jour : {} fichier(s) identique(s)", p.same),
+                    Ok(p) => f.sync = Some(Sync::Ready(p)),
+                    Err(OpError::Denied(d)) => f.denied = Some((d, Pending::Sync(false))),
+                    Err(OpError::SudoPassword) => {
+                        f.sudo_ask = Some(Pending::Sync(false));
+                        self.tabs[i].sudo_pw = None;
+                    }
+                    Err(OpError::Msg(e)) => f.status = format!("Erreur : comparaison : {e}"),
+                }
+            }
+            Msg::SyncSend => {
+                if let Some(t) = self.active_tab() {
+                    let Some(r) = t.files.remote() else { return Task::none() };
+                    if t.files.transfer.is_some() {
+                        t.files.status = "Un transfert est déjà en cours".into();
+                        return Task::none();
+                    }
+                    let Some(Sync::Ready(p)) = t.files.sync.take_if(|s| matches!(s, Sync::Ready(_))) else { return Task::none() };
+                    t.files.transfer = Some((format!("↑ {} fichier(s)", p.changes.len()), 0.0));
+                    let (id, sudo) = (t.id, sudo_for(t));
+                    let work = remote::send_changes(r, p.clone(), sudo);
+                    t.files.sync = Some(Sync::Sending(p));
+                    return run_transfer(t, work, move |x| Msg::Transfer(id, x));
+                }
+            }
+            Msg::SyncCancel => {
+                if let Some(t) = self.active_tab() {
+                    t.files.sync = None;
                 }
             }
             Msg::DragOutReady(id, res) => {
