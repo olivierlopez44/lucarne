@@ -455,11 +455,11 @@ mod tests {
         let dev = std::env::temp_dir().join(format!("lucarne-tty-{}", std::process::id()));
         let _ = std::fs::remove_file(&dev);
         let plug = || {
-            let (mut board, mut slave) = TTYPort::pair().unwrap();
-            slave.set_exclusive(false).unwrap();
+            // L'autre bout est refermé aussitôt : encore ouvert, il ferait refuser l'ouverture exclusive.
+            let (mut board, slave) = TTYPort::pair().unwrap();
             board.set_timeout(Duration::from_secs(5)).unwrap();
             std::os::unix::fs::symlink(slave.name().unwrap(), &dev).unwrap();
-            (board, slave)
+            board
         };
         let talk = |board: &mut TTYPort, tx: &UnboundedSender<RemoteInput>, out: &mut UnboundedReceiver<Vec<u8>>| {
             board.write_all(b"U-Boot 2024.01\r\n").unwrap();
@@ -470,16 +470,15 @@ mod tests {
             assert_eq!(&got, b"reset\r");
         };
 
-        let (mut board, slave) = plug();
+        let mut board = plug();
         let (link, (tx, mut out), mut ev) = start(Settings { port: dev.display().to_string(), ..Default::default() });
         assert_eq!(wait(&mut ev), Event::Open);
-        drop(slave);
         talk(&mut board, &tx, &mut out);
 
         std::fs::remove_file(&dev).unwrap();
         drop(board);
         assert!(matches!(wait(&mut ev), Event::Lost(_)), "débranché");
-        let (mut board, _slave) = plug();
+        let mut board = plug();
         while wait(&mut ev) != Event::Open {}
         talk(&mut board, &tx, &mut out);
 
