@@ -129,6 +129,13 @@ impl App {
     }
 
     fn quit(&mut self) -> Task<Msg> {
+        if std::mem::take(&mut self.restart)
+            && let Some(Ok(update::Outcome::Installed { exe, .. })) = &self.update
+            && let Err(e) = update::launch(exe)
+        {
+            self.notify(format!("Erreur : redémarrage impossible : {e}"));
+            return Task::none();
+        }
         for t in &self.tabs {
             stop_log(t);
         }
@@ -309,7 +316,7 @@ impl App {
                         self.close_tab(i);
                     }
                 }
-                _ => {}
+                _ => self.restart = false,
             },
             Msg::KeyAssistPw(v) => self.key_assist.password = v,
             Msg::KeyAssistRun => {

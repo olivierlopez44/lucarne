@@ -238,6 +238,9 @@ pub struct Prefs {
     /// Shell du terminal local (vide = PowerShell / $SHELL).
     #[serde(default)]
     pub local_shell: String,
+    /// Chercher et installer les nouvelles versions au démarrage.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
 }
 
 fn one() -> f32 {
@@ -249,7 +252,7 @@ fn term_font() -> f32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { editor: String::new(), light: false, ui_scale: 1.0, term_font: 13.0, log_auto: false, log_dir: String::new(), monitor: true, local_shell: String::new() }
+        Self { editor: String::new(), light: false, ui_scale: 1.0, term_font: 13.0, log_auto: false, log_dir: String::new(), monitor: true, local_shell: String::new(), auto_update: true }
     }
 }
 

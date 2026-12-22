@@ -18,6 +18,7 @@ mod ssh;
 mod state;
 mod terminal;
 mod transfers;
+mod updates;
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +39,7 @@ use transfers::{next_upload, run_transfer, start_downloads, start_drag_out};
 use crate::style;
 use iced::keyboard::Modifiers;
 use iced::{Event, Point, Size, Subscription, Task, event, window};
-use lucarne::{history, local, log as tlog, remote, serial, session};
+use lucarne::{history, local, log as tlog, remote, serial, session, update};
 use remote::{Auth, ConnectError, ConnectParams, Denied, Entry, OpError, Remote, RemoteInput, Sudo, Transfer};
 use session::{AuthMethod, Session, Store};
 use std::collections::VecDeque;
@@ -100,6 +101,13 @@ pub(crate) struct App {
     /// Écran « Dossier .ssh ».
     pub(crate) ssh: Option<SshScreen>,
     pub(crate) ssh_dir: PathBuf,
+    /// Résultat de la dernière recherche de mise à jour.
+    pub(crate) update: Option<Result<update::Outcome, String>>,
+    pub(crate) update_busy: bool,
+    /// Bandeau de mise à jour affiché.
+    pub(crate) update_bar: bool,
+    /// Relancer Lucarne après la fermeture demandée.
+    pub(crate) restart: bool,
 }
 
 impl App {
@@ -111,7 +119,9 @@ impl App {
         }
         a.history = history::load(500);
         local::clean_old_work();
-        (a, Task::none())
+        update::clean();
+        let task = if a.store.prefs.auto_update { a.update_updates(Msg::UpdateRun) } else { Task::none() };
+        (a, task)
     }
 
     /// État initial avec un jeu de sessions donné (utilisé aussi par les tests).
@@ -154,6 +164,10 @@ impl App {
             serial_ports: vec![],
             ssh: None,
             ssh_dir: std::env::home_dir().unwrap_or_default().join(".ssh"),
+            update: None,
+            update_busy: false,
+            update_bar: false,
+            restart: false,
         }
     }
 
@@ -321,6 +335,8 @@ impl App {
             | Msg::PrefMonitor(..) | Msg::PrefLogDir(..) | Msg::PrefBrowseLogDir | Msg::PrefLogDirPicked(..)
             | Msg::OpenPrefs | Msg::ClosePrefs | Msg::PrefEditor(..) | Msg::PrefLocalShell(..) | Msg::PrefBrowseShell
             | Msg::PrefShellPicked(..) | Msg::PrefBrowseEditor | Msg::PrefEditorPicked(..) => self.update_prefs(msg),
+            Msg::PrefAutoUpdate(..) | Msg::UpdateRun | Msg::UpdateDone(..) | Msg::UpdateRestart | Msg::UpdatePage
+            | Msg::UpdateHide => self.update_updates(msg),
             Msg::Editor(ed) => self.update_editor(ed),
             Msg::Ssh(m) => self.update_ssh(m),
             Msg::Shortcut(sc) => self.on_shortcut(sc),

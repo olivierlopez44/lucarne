@@ -13,3 +13,4 @@ pub mod session;
 pub mod snippets;
 pub mod sshconfig;
 pub mod sshedit;
+pub mod update;

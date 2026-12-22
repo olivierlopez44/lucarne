@@ -110,6 +110,10 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Notifications** en bas à droite (envoi terminé + MD5, erreurs…), qui disparaissent seules (les erreurs restent plus longtemps). Remplacent la ligne d'état.
 - **Historique des transferts** (icône horloge) : date, cible, sens (envoi / récupération / édition), chemin, taille, **MD5**, résultat. Filtre sur nom, cible, chemin ou début de MD5. Fichier `historique.jsonl` à côté de `sessions.toml`.
 - **Assistant clé SSH** dans la fiche : mot de passe de la cible → Lucarne crée `~/.ssh/lucarne_ed25519` (si aucune clé n'est choisie), l'ajoute à `~/.ssh/authorized_keys` de la cible (sans doublon, droits 700/600, marche sous BusyBox), **vérifie** la connexion par clé puis bascule la session en mode clé. Le mot de passe n'est pas gardé.
+- **Mise à jour automatique** : au démarrage, Lucarne cherche la dernière version sur GitHub, la télécharge et la met en place sans toucher à la session en cours. Un bandeau propose de redémarrer ; sinon elle sert au prochain démarrage. Un transfert en cours fait demander confirmation. À désactiver dans ⚙ Préférences, où « Mettre à jour maintenant » reste disponible.
+  - Le programme garde son nom et son emplacement : un exécutable portable nommé `lucarne-v0.3.0-…` peut donc contenir une version plus récente (voir ⓘ).
+  - Si le dossier n'est pas modifiable (paquet `.deb`, dossier système), le bandeau ouvre la page de téléchargement.
+  - Il faut un accès à GitHub et `curl` (fourni avec Windows 10 et 11). Derrière un proxy, définir la variable `HTTPS_PROXY`.
 - **À propos** (ⓘ) : version, liste des raccourcis, licences, accès aux dossiers de configuration et des journaux. Icône d'application.
 
 **Raccourcis clavier**
@@ -144,6 +148,11 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - « Modifier sur le PC » n'exécute pas les scripts et programmes (`.js`, `.bat`, `.ps1`…) : ils s'ouvrent dans le Bloc-notes, sauf éditeur choisi dans les préférences.
 - Dans le terminal, seuls les liens `http(s)` et `mailto` s'ouvrent.
 - Clé d'hôte vérifiée à chaque connexion, relais compris.
+
+**Mises à jour**
+- Lucarne ne contacte GitHub que pour chercher et télécharger une version : aucune donnée sur toi ou tes cibles n'est envoyée.
+- Téléchargement en HTTPS, depuis ce dépôt seulement, et empreinte SHA-256 comparée à celle publiée par GitHub avant de remplacer quoi que ce soit. Un téléchargement raté laisse l'ancien programme en place.
+- Il n'y a pas de signature indépendante : la confiance repose sur le compte GitHub du projet.
 
 **Secrets**
 - Mots de passe en mémoire seulement, jamais dans un fichier ni sur une ligne de commande.

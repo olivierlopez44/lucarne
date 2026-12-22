@@ -3028,6 +3028,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2",
  "tar",
  "tokio",
  "toml",

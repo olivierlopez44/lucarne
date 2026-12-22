@@ -11,6 +11,7 @@ mod sidebar;
 mod snippets;
 mod ssh;
 mod terminal;
+mod update;
 
 use editor::view_editor;
 use files::{local_menu, remote_menu, view_files, view_local};
@@ -43,7 +44,7 @@ impl App {
     pub(crate) fn view(&self) -> Element<'_, Msg> {
         let layout = &self.store.layout;
         let content: Element<Msg> = if self.prefs_open {
-            view_prefs(&self.store.prefs)
+            view_prefs(self)
         } else if self.about_open {
             view_about()
         } else if self.history_open {
@@ -93,6 +94,9 @@ impl App {
         };
 
         let mut main_col = column![self.view_tabs(), hline()];
+        if let Some(bar) = self.view_update_bar() {
+            main_col = main_col.push(bar).push(hline());
+        }
         if self.broadcast {
             main_col = main_col.push(self.view_broadcast_bar()).push(hline());
         }

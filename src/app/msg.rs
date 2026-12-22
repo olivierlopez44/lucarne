@@ -249,6 +249,13 @@ pub(crate) enum Msg {
     PrefEditorPicked(Option<PathBuf>),
     DragOutReady(u64, Result<Vec<PathBuf>, String>),
     DragOutDone(Result<(), String>),
+    // Mise à jour de Lucarne
+    PrefAutoUpdate(bool),
+    UpdateRun,
+    UpdateDone(Result<update::Outcome, String>),
+    UpdateRestart,
+    UpdatePage,
+    UpdateHide,
     // Opérations
     NewDirStart,
     NewDirName(String),

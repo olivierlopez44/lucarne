@@ -1128,3 +1128,39 @@ fn oublier_un_hote_connu() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "banc ssh-ed25519 AAAA\n");
     assert_eq!(a.ssh.as_ref().unwrap().query, "ca", "recherche gardée");
 }
+
+// ------------------------------------------------------------ mise à jour
+
+#[test]
+fn mise_a_jour_bandeau_et_redemarrage() {
+    let mut a = app();
+    let _ = a.update(Msg::UpdateDone(Err("hors ligne".into())));
+    assert!(!a.update_bar, "hors ligne : rien à l'écran");
+    let _ = a.update(Msg::UpdateDone(Ok(update::Outcome::UpToDate)));
+    assert!(!a.update_bar);
+
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.transfer = Some(("gros.bin".into(), 0.5));
+    let exe = std::env::temp_dir().join("lucarne-absent").join("lucarne");
+    let _ = a.update(Msg::UpdateDone(Ok(update::Outcome::Installed { version: "9.0.0".into(), exe })));
+    let _ = a.view();
+    let _ = a.update(Msg::UpdateRun);
+    assert!(!a.update_busy, "déjà installée : pas de deuxième téléchargement");
+
+    let _ = a.update(Msg::UpdateRestart);
+    assert_eq!(a.closing, Some(Closing::Window), "transfert en cours : on demande");
+    let _ = a.update(Msg::CloseConfirm(false));
+    assert!(!a.restart, "« Revenir » annule aussi le redémarrage");
+
+    let _ = a.update(Msg::UpdateRestart);
+    let _ = a.update(Msg::CloseConfirm(true));
+    assert!(a.toasts.iter().any(|t| t.error && t.text.contains("redémarrage")), "programme introuvable : signalé, Lucarne reste ouverte");
+
+    let _ = a.update(Msg::OpenPrefs);
+    let _ = a.update(Msg::PrefAutoUpdate(false));
+    assert!(!a.store.prefs.auto_update);
+    let _ = a.view();
+    let _ = a.update(Msg::UpdateHide);
+    assert!(!a.update_bar);
+}

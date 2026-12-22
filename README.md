@@ -37,10 +37,11 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 - **Relais SSH** (`ProxyJump`), import de `~/.ssh/config` et installation d'une clé en un clic.
 - **Terminal local**, journal de session horodaté, thèmes clair et sombre.
 
-**Prévu pour la 0.3.0**, déjà dans `main` :
+**Nouveau dans la 0.3.0** :
 
 - **Console sur port série** (U-Boot, démarrage). Testée avec un port simulé, pas encore avec une vraie carte.
 - **Gestion du dossier `.ssh`** : hôtes connus et machines du fichier `config`.
+- **Mise à jour automatique** au démarrage, désactivable. Les versions 0.1.0 et 0.2.0 se remplacent à la main une dernière fois.
 
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
@@ -64,6 +65,8 @@ Les fichiers sont sur la [page de la dernière version](https://github.com/olivi
 | Windows, sans installation | `lucarne-v<version>-windows-portable.exe` |
 | Debian, Ubuntu | `lucarne_<version>_amd64.deb` |
 | Autres Linux | `lucarne_<version>_x86_64.AppImage` |
+
+Le paquet `.deb` ne se met pas à jour tout seul : Lucarne signale la nouvelle version et ouvre la page de téléchargement.
 
 Les exécutables Windows ne sont pas signés : SmartScreen peut afficher un avertissement au premier lancement.
 

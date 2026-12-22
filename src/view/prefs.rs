@@ -3,7 +3,8 @@
 use super::*;
 use iced::widget::{Space, button, column, container, row, text, text_input};
 
-pub(super) fn view_prefs(p: &lucarne::session::Prefs) -> Element<'_, Msg> {
+pub(super) fn view_prefs(app: &App) -> Element<'_, Msg> {
+    let p = &app.store.prefs;
     let form = column![
         column![
             text("Préférences").size(18).font(st::UI_SEMI),
@@ -70,6 +71,7 @@ pub(super) fn view_prefs(p: &lucarne::session::Prefs) -> Element<'_, Msg> {
             .on_press(Msg::PrefMonitor(!p.monitor))
             .into(),
         ),
+        app.view_update_pref(),
         column![
             text("Journaux de session").size(11.5).font(st::UI_MEDIUM).color(st::c().muted),
             button(

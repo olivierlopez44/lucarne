@@ -104,6 +104,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+      # Ces noms servent à la mise à jour automatique (src/update.rs) : ne pas les changer.
       # upload-artifact garde l'arborescence sous le plus proche dossier commun
       # (target/) : release/… pour les binaires, packager/… pour les installeurs.
       - run: |
