@@ -10,6 +10,10 @@ on:
     tags: ["v*"]
   pull_request:
 
+# Lecture seule par défaut ; seul le job « release » peut écrire.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 

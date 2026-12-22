@@ -23,7 +23,8 @@ enum Esc {
     Csi,
     /// ESC ] … (OSC) jusqu'à BEL ou ESC \
     Osc,
-    OscEsc,
+    /// ESC reçu dans un OSC : peut-être la fin (ESC \)
+    OscEnd,
 }
 
 impl<W: Write> LogWriter<W> {
@@ -58,12 +59,12 @@ impl<W: Write> LogWriter<W> {
                 Esc::Osc => {
                     match b {
                         0x07 => self.esc = Esc::None,
-                        0x1b => self.esc = Esc::OscEsc,
+                        0x1b => self.esc = Esc::OscEnd,
                         _ => {}
                     }
                     continue;
                 }
-                Esc::OscEsc => {
+                Esc::OscEnd => {
                     self.esc = if b == b'\\' { Esc::None } else { Esc::Osc };
                     continue;
                 }

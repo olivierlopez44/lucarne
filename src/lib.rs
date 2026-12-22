@@ -10,3 +10,4 @@ pub mod rate;
 pub mod remote;
 pub mod session;
 pub mod snippets;
+pub mod sshconfig;

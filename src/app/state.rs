@@ -1,0 +1,295 @@
+//! État d'un onglet (connexion, terminal, panneaux de fichiers) et petits types de l'interface.
+
+use super::*;
+
+#[derive(Debug, Clone)]
+pub(crate) struct Toast {
+    pub(crate) id: u64,
+    pub(crate) text: String,
+    pub(crate) error: bool,
+    pub(crate) at: Instant,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FileMenu {
+    pub(crate) pane: Pane,
+    pub(crate) at: Point,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct KeyAssist {
+    pub(crate) password: String,
+    pub(crate) busy: bool,
+    pub(crate) result: Option<Result<String, String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Pane {
+    Remote,
+    Local,
+}
+
+pub(crate) struct Dnd {
+    pub(crate) tab: u64,
+    pub(crate) src: Pane,
+    /// Éléments glissés (toute la sélection).
+    pub(crate) names: Vec<String>,
+    /// Clic simple sur un élément déjà sélectionné parmi plusieurs : au
+    /// relâchement sans glisser, on ne garde que lui (comme l'Explorateur).
+    pub(crate) collapse_to: Option<String>,
+    pub(crate) origin: Option<Point>,
+    pub(crate) pos: Point,
+    pub(crate) active: bool,
+}
+
+/// Largeur de la barre latérale en mode compact.
+pub(crate) const COMPACT_WIDTH: f32 = 60.0;
+/// Délai entre deux tentatives de reconnexion.
+pub(crate) const RETRY_EVERY: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Split {
+    Sidebar,
+    Files,
+    Local,
+}
+
+pub(crate) struct Tab {
+    pub(crate) id: u64,
+    pub(crate) session: Session,
+    /// Terminal local (shell du PC) : pas de connexion, pas de cible.
+    pub(crate) local: bool,
+    /// Terminal affiché (gardé même après une coupure, pour l'historique).
+    pub(crate) term: Option<iced_term::Terminal>,
+    /// Le shell s'est terminé (exit) alors que la connexion est toujours là.
+    pub(crate) shell_ended: bool,
+    /// Mot de passe / phrase de passe gardé en mémoire (jamais sur disque)
+    /// pour pouvoir se reconnecter tout seul.
+    pub(crate) secret_mem: String,
+    /// Session relais (résolue à l'ouverture de l'onglet) et son secret.
+    pub(crate) relay: Result<Option<Session>, String>,
+    pub(crate) relay_mem: String,
+    /// Position de la souris dans le terminal et menu contextuel ouvert.
+    pub(crate) term_cursor: Point,
+    pub(crate) menu: Option<TermMenu>,
+    pub(crate) files: Files,
+    /// sudo accepté pour cette connexion (sans l'enregistrer dans la session).
+    pub(crate) sudo_now: bool,
+    /// Mot de passe sudo saisi (mémoire seulement).
+    pub(crate) sudo_pw: Option<String>,
+    /// Inclus dans la saisie diffusée.
+    pub(crate) broadcast_on: bool,
+    /// Journal de session en cours (partagé avec le fil qui lit le shell).
+    pub(crate) log: SharedLog,
+    pub(crate) log_path: Option<PathBuf>,
+    /// Suivi des performances de la cible.
+    pub(crate) mon: lucarne::monitor::Monitor,
+    /// Ligne tapée dans le terminal (abréviations).
+    pub(crate) line: lucarne::snippets::LineTracker,
+    /// Dernier dossier connu du shell (option « suivre le terminal »).
+    pub(crate) shell_cwd: Option<String>,
+}
+
+impl Tab {
+    fn new(id: u64, session: Session, local: bool, files: Files) -> Self {
+        Self {
+            id,
+            session,
+            local,
+            term: None,
+            shell_ended: false,
+            secret_mem: String::new(),
+            relay: Ok(None),
+            relay_mem: String::new(),
+            term_cursor: Point::ORIGIN,
+            menu: None,
+            files,
+            sudo_now: false,
+            sudo_pw: None,
+            broadcast_on: !local,
+            log: Arc::new(Mutex::new(None)),
+            log_path: None,
+            mon: Default::default(),
+            line: Default::default(),
+            shell_cwd: None,
+        }
+    }
+
+    /// Onglet connecté à une cible, ouvert sur les dossiers de départ de la session.
+    pub(crate) fn remote(id: u64, session: Session, relay: Result<Option<Session>, String>) -> Self {
+        let files = Files { path_input: session.initial_remote_dir(), local_dir: session.initial_local_dir(), ..Default::default() };
+        Self { relay, ..Self::new(id, session, false, files) }
+    }
+
+    /// Terminal local (shell du PC), sans connexion.
+    pub(crate) fn local(id: u64, session: Session, dir: PathBuf) -> Self {
+        Self::new(id, session, true, Files { local_dir: dir, ..Default::default() })
+    }
+}
+
+/// Action d'écriture à rejouer après un refus (via sudo).
+#[derive(Debug, Clone)]
+pub(crate) enum Pending {
+    Upload(Vec<(String, PathBuf)>),
+    Mkdir(String),
+    Rename(String, String),
+    Remove(Vec<String>),
+    Edit(PathBuf),
+    Download(Vec<PendingDownload>),
+    /// Ouverture pour édition : (nom dans le dossier courant).
+    EditOpen(String),
+    Chmod(Vec<String>, String),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TermMenu {
+    pub(crate) at: Point,
+    pub(crate) has_selection: bool,
+}
+
+#[derive(Default)]
+pub(crate) enum Conn {
+    #[default]
+    NeedSecret,
+    Connecting,
+    Failed(ConnectError),
+    Ready(Arc<Remote>),
+    /// Connexion perdue : on retente toutes les `RETRY_EVERY`.
+    Lost {
+        attempts: u32,
+        last_try: Instant,
+        in_flight: bool,
+        last_error: String,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct Files {
+    pub(crate) conn: Conn,
+    pub(crate) secret: String,
+    pub(crate) relay_secret: String,
+    pub(crate) cwd: String,
+    pub(crate) path_input: String,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) selected: Vec<String>,
+    pub(crate) anchor: Option<String>,
+    pub(crate) hovered: Option<String>,
+    pub(crate) new_dir: Option<String>,
+    pub(crate) rename: Option<String>,
+    pub(crate) confirm_delete: bool,
+    /// Envois en attente : dossier de la cible (celui affiché au moment du
+    /// choix, on peut naviguer ensuite) et élément du PC.
+    pub(crate) queue: VecDeque<(String, PathBuf)>,
+    /// Envois qui remplaceraient un élément de la cible : on demande d'abord.
+    pub(crate) upload_ask: Vec<(String, PathBuf)>,
+    pub(crate) transfer: Option<(String, f32)>,
+    /// Tâche du transfert en cours ; la lâcher l'annule.
+    pub(crate) transfer_task: Option<iced::task::Handle>,
+    /// Débit du transfert en cours (vitesse, temps restant).
+    pub(crate) rate: Option<lucarne::rate::Rate>,
+    pub(crate) status: String,
+    // Panneau PC
+    pub(crate) local_dir: PathBuf,
+    pub(crate) local_input: String,
+    pub(crate) local_entries: Vec<Entry>,
+    pub(crate) local_selected: Vec<String>,
+    pub(crate) local_anchor: Option<String>,
+    pub(crate) local_hovered: Option<String>,
+    /// Récupération en attente : des fichiers existent déjà sur le PC.
+    pub(crate) overwrite: Option<Overwrite>,
+    /// Fichiers distants ouverts dans un éditeur du PC.
+    pub(crate) edits: Vec<RemoteEdit>,
+    /// Lot en cours d'envoi (pour le rejouer en cas de refus) et dossier
+    /// de la cible où il va.
+    pub(crate) current_upload: Vec<PathBuf>,
+    pub(crate) upload_dir: String,
+    /// Récupération en cours (idem).
+    pub(crate) current_download: Option<Pending>,
+    /// Écriture refusée : diagnostic + action à rejouer.
+    pub(crate) denied: Option<(Denied, Pending)>,
+    /// sudo attend un mot de passe pour cette action.
+    pub(crate) sudo_ask: Option<Pending>,
+    pub(crate) sudo_input: String,
+    /// Boîte « Droits… » ouverte (valeur saisie).
+    pub(crate) chmod: Option<String>,
+    /// MD5 des fichiers du lot envoyé (pour l'historique).
+    pub(crate) hashes: Vec<(PathBuf, String)>,
+    /// Glisser vers l'explorateur en préparation (fichier en cours de copie locale).
+    pub(crate) drag_out: Option<DragOut>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingDownload {
+    pub(crate) name: String,
+    /// Chemin complet sur la cible.
+    pub(crate) remote: String,
+    pub(crate) size: u64,
+    pub(crate) local: PathBuf,
+    /// Dossier entier (récupéré récursivement).
+    pub(crate) is_dir: bool,
+}
+
+pub(crate) struct Overwrite {
+    pub(crate) all: Vec<PendingDownload>,
+    pub(crate) conflicts: Vec<String>,
+}
+
+/// Fichier distant en cours d'édition sur le PC : renvoyé dès qu'il change.
+pub(crate) struct RemoteEdit {
+    pub(crate) remote_path: String,
+    pub(crate) local: PathBuf,
+    pub(crate) stamp: Option<(SystemTime, u64)>,
+    pub(crate) uploading: bool,
+    pub(crate) saves: u32,
+    /// MD5 de la version de la cible sur laquelle repose la copie locale
+    /// (à l'ouverture, puis après chaque renvoi).
+    pub(crate) base_md5: Option<String>,
+    /// MD5 annoncé par l'envoi en cours (pour l'historique).
+    pub(crate) sent_md5: Option<String>,
+    /// Le fichier a changé sur la cible depuis : MD5 de leur version, en
+    /// attente d'un choix (écraser, ouvrir leur version, plus tard).
+    pub(crate) conflict: Option<String>,
+}
+
+/// Fermeture demandée alors que du travail serait perdu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Closing {
+    Window,
+    /// Identifiant de l'onglet.
+    Tab(u64),
+}
+
+pub(crate) struct DragOut {
+    pub(crate) count: usize,
+    pub(crate) released: bool,
+}
+
+impl Files {
+    pub(crate) fn remote(&self) -> Option<Arc<Remote>> {
+        match &self.conn {
+            Conn::Ready(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+    /// L'entrée sélectionnée, s'il y en a exactement une.
+    pub(crate) fn selected_entry(&self) -> Option<&Entry> {
+        match self.selected.as_slice() {
+            [s] => self.entries.iter().find(|e| &e.name == s),
+            _ => None,
+        }
+    }
+}
+
+/// Entrée/sortie d'un shell distant, transportée dans un message (qui doit
+/// être `Clone`) : le premier qui la prend la garde.
+#[derive(Clone)]
+pub(crate) struct ShellIo(pub(crate) Arc<Mutex<Option<ShellPipes>>>);
+
+/// Saisie vers le shell et sortie qu'il affiche.
+pub(crate) type ShellPipes = (tokio::sync::mpsc::UnboundedSender<RemoteInput>, tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>);
+
+impl std::fmt::Debug for ShellIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ShellIo")
+    }
+}

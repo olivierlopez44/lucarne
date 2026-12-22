@@ -48,6 +48,12 @@ pub struct Session {
     /// Groupe de rangement (ex. « Labo », « Banc 2 », « Client X »). Vide = aucun.
     #[serde(default)]
     pub group: String,
+    /// Le panneau de fichiers suit le dossier courant du terminal (`cd`).
+    #[serde(default)]
+    pub follow_cd: bool,
+    /// Session dont la machine sert de relais (`ProxyJump`).
+    #[serde(default)]
+    pub jump: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -97,6 +103,8 @@ impl Session {
             last_dir: String::new(),
             last_local_dir: String::new(),
             use_sudo: false,
+            follow_cd: false,
+            jump: None,
         }
     }
 
@@ -233,6 +241,9 @@ pub struct Store {
     /// Commandes favorites (voir `snippets`).
     #[serde(default)]
     pub snippets: Vec<crate::snippets::Snippet>,
+    /// Fichier existant mais ni lu ni mis de côté : on refuse de l'écraser.
+    #[serde(skip)]
+    pub locked: bool,
 }
 
 /// Copie la config de l'ancien nom (TermCible) si la nouvelle n'existe pas
@@ -266,33 +277,66 @@ impl Store {
         directories::ProjectDirs::from("", "", "lucarne").map(|d| d.config_dir().join("sessions.toml"))
     }
 
-    pub fn load() -> Self {
+    /// Sessions enregistrées, et un avertissement si le fichier est illisible.
+    /// Dans ce cas il est mis de côté, jamais écrasé.
+    pub fn load() -> (Self, Option<String>) {
         // Ancien nom de l'appli : on reprend ses sessions et son historique.
-        if std::env::var_os("LUCARNE_CONFIG_DIR").is_none() {
-            if let (Some(old), Some(new)) = (
+        if std::env::var_os("LUCARNE_CONFIG_DIR").is_none()
+            && let (Some(old), Some(new)) = (
                 directories::ProjectDirs::from("", "", "termcible").map(|d| d.config_dir().to_path_buf()),
                 Self::path().and_then(|p| p.parent().map(|d| d.to_path_buf())),
             ) {
                 let _ = migrate_from(&old, &new);
             }
+        Self::path().map(|p| Self::load_from(&p)).unwrap_or_default()
+    }
+
+    fn load_from(path: &std::path::Path) -> (Self, Option<String>) {
+        let err = match std::fs::read_to_string(path) {
+            Ok(s) => match toml::from_str(&s) {
+                Ok(store) => return (store, None),
+                Err(e) => e.message().to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+            Err(e) => e.to_string(),
+        };
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let aside = path.with_file_name(format!("sessions.illisible-{t}.toml"));
+        match std::fs::rename(path, &aside) {
+            Ok(()) => (Self::default(), Some(format!("Erreur : fichier des sessions illisible ({err}). Il est gardé ici : {}", aside.display()))),
+            Err(_) => (
+                Self { locked: true, ..Default::default() },
+                Some(format!("Erreur : fichier des sessions illisible ({err}). Rien ne sera enregistré pour ne pas l'écraser : {}", path.display())),
+            ),
         }
-        Self::path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
     }
 
     pub fn save(&self) -> Result<(), String> {
+        if self.locked {
+            return Err("le fichier des sessions n'a pas pu être lu au démarrage".into());
+        }
         let path = Self::path().ok_or("dossier de configuration introuvable")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let s = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, s).map_err(|e| e.to_string())
+        crate::local::write_atomic(&path, s.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn next_id(&self) -> u64 {
         self.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
+    /// Session relais de `s`. Un relais manquant est une erreur : on ne se
+    /// connecte jamais en direct à sa place.
+    // shortcut: un seul relais, passer à une liste (un secret par relais) si des chaînes sont demandées.
+    pub fn relay(&self, s: &Session) -> Result<Option<Session>, String> {
+        let Some(id) = s.jump else { return Ok(None) };
+        match self.sessions.iter().find(|r| r.id == id) {
+            None => Err("La session relais n'existe plus : choisis-en une autre dans la fiche".into()),
+            Some(r) if r.jump.is_some() => Err(format!("Le relais {} passe lui-même par un relais : un seul est géré", r.label())),
+            Some(r) => Ok(Some(r.clone())),
+        }
     }
 
     /// Groupes existants, triés (pour l'aide à la saisie).
@@ -445,7 +489,7 @@ mod tests {
         st.sessions.push(s(1, "a", false, ""));
         st.save().unwrap();
         assert!(dir.join("sessions.toml").exists());
-        assert_eq!(Store::load().sessions.len(), 1);
+        assert_eq!(Store::load().0.sessions.len(), 1);
         unsafe { std::env::remove_var("LUCARNE_CONFIG_DIR") };
     }
 
@@ -463,5 +507,21 @@ mod tests {
         assert_eq!(migrate_from(&old, &new).unwrap(), 0, "ne remplace jamais une config existante");
         assert_eq!(std::fs::read_to_string(new.join("sessions.toml")).unwrap(), "nouveau");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fichier_illisible_mis_de_cote_jamais_ecrase() {
+        let d = std::env::temp_dir().join(format!("lucarne-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("sessions.toml");
+        assert!(Store::load_from(&f).1.is_none(), "premier lancement : pas d'alerte");
+        std::fs::write(&f, "[[sessions]]\nid = 1\nname = \"coup").unwrap();
+        let (store, warn) = Store::load_from(&f);
+        assert!(store.sessions.is_empty() && !store.locked && warn.unwrap().contains("illisible"));
+        let kept = std::fs::read_dir(&d).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::read_to_string(kept).unwrap().contains("coup"));
+        // Ni lu ni déplacé : la sauvegarde est refusée.
+        assert!(Store { locked: true, ..Default::default() }.save().is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

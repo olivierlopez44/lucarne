@@ -400,9 +400,12 @@ impl Backend {
                 }
             }
 
-            open::that(url).unwrap_or_else(|_| {
-                panic!("link opening is failed");
-            })
+            // Ajout Lucarne : le texte vient de la cible. `file://` ou `ssh:`
+            // lancerait un programme ou enverrait des identifiants Windows ;
+            // et un échec ne doit pas fermer l'appli.
+            if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
+                let _ = open::that(url);
+            }
         }
     }
 

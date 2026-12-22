@@ -1,0 +1,958 @@
+use super::*;
+use super::{edit, files::click_select, keys::{key_spec, shortcut}, ops::sudo_for_parts};
+use iced::keyboard::Modifiers;
+
+/// Isole la configuration dans un dossier temporaire (jamais celle de l'utilisateur).
+fn app() -> App {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let d = std::env::temp_dir().join(format!("lucarne-ui-{}", std::process::id()));
+        // Sûr : fait une seule fois, avant toute lecture.
+        unsafe { std::env::set_var("LUCARNE_CONFIG_DIR", d) };
+    });
+    App::with_store(Store::default())
+}
+
+fn entries(names: &[&str]) -> Vec<Entry> {
+    names.iter().map(|n| Entry { name: n.to_string(), size: 1, ..Default::default() }).collect()
+}
+
+fn add_session(a: &mut App, auth: AuthMethod, key: &str) -> u64 {
+    let id = a.store.next_id();
+    let mut s = Session::new(id);
+    s.host = "10.0.0.1".into();
+    s.auth = auth;
+    s.key_path = key.into();
+    a.store.sessions.push(s);
+    id
+}
+
+// ------------------------------------------------------------ sélection
+
+#[test]
+fn selection_clic_ctrl_maj() {
+    let e = entries(&["a", "b", "c", "d", "e"]);
+    let (mut sel, mut anchor) = (vec![], None);
+    click_select(&mut sel, &mut anchor, &e, "b", Modifiers::empty());
+    assert_eq!(sel, ["b"]);
+    click_select(&mut sel, &mut anchor, &e, "d", Modifiers::CTRL);
+    assert_eq!(sel, ["b", "d"], "Ctrl ajoute");
+    click_select(&mut sel, &mut anchor, &e, "b", Modifiers::CTRL);
+    assert_eq!(sel, ["d"], "Ctrl retire");
+    // Comme l'Explorateur : le Ctrl+clic place l'ancre sur « b », même en le retirant.
+    click_select(&mut sel, &mut anchor, &e, "a", Modifiers::SHIFT);
+    assert_eq!(sel, ["a", "b"], "Maj : plage vers le haut depuis l'ancre");
+    click_select(&mut sel, &mut anchor, &e, "e", Modifiers::SHIFT);
+    assert_eq!(sel, ["b", "c", "d", "e"], "l'ancre ne bouge pas avec Maj");
+    click_select(&mut sel, &mut anchor, &e, "c", Modifiers::empty());
+    assert_eq!(sel, ["c"], "clic simple : un seul");
+}
+
+#[test]
+fn selection_maj_sans_ancre() {
+    let e = entries(&["a", "b"]);
+    let (mut sel, mut anchor) = (vec![], None);
+    click_select(&mut sel, &mut anchor, &e, "b", Modifiers::SHIFT);
+    assert_eq!(sel, ["b"]);
+}
+
+#[test]
+fn sudo_mot_de_passe_de_connexion_essaye_d_abord() {
+    let mut s = Session::new(1);
+    s.auth = AuthMethod::Password;
+    let x = sudo_for_parts(&s, false, &None, "pw");
+    assert!(!x.enabled);
+    assert_eq!(x.password.as_deref(), Some("pw"));
+    let x = sudo_for_parts(&s, true, &Some("autre".into()), "pw");
+    assert!(x.enabled);
+    assert_eq!(x.password.as_deref(), Some("autre"), "mot de passe sudo saisi prioritaire");
+    s.auth = AuthMethod::Key;
+    assert_eq!(sudo_for_parts(&s, false, &None, "").password, None, "clé : rien à essayer");
+    s.use_sudo = true;
+    assert!(sudo_for_parts(&s, false, &None, "").enabled, "option de session");
+}
+
+// ------------------------------------------------------------ fiche session
+
+#[test]
+fn creer_une_session() {
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Host("192.168.1.9".into())));
+    let _ = a.update(Msg::Editor(Ed::Port("abc".into())));
+    assert_eq!(a.editor.as_ref().unwrap().port, 22, "port non numérique ignoré");
+    let _ = a.update(Msg::Editor(Ed::Port("".into())));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert!(a.editor.is_some() && a.store.sessions.is_empty(), "port vide : pas d'enregistrement");
+    let _ = a.update(Msg::Editor(Ed::Port("2200".into())));
+    let _ = a.update(Msg::Editor(Ed::Group("  Labo  ".into())));
+    let _ = a.update(Msg::Editor(Ed::UseSudo(true)));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert!(a.editor.is_none());
+    let s = &a.store.sessions[0];
+    assert_eq!((s.port, s.group.as_str(), s.use_sudo), (2200, "Labo", true));
+}
+
+#[test]
+fn modifier_puis_annuler() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.update(Msg::Editor(Ed::Host("autre".into())));
+    let _ = a.update(Msg::Editor(Ed::Cancel));
+    assert_eq!(a.store.sessions[0].host, "10.0.0.1", "Annuler ne modifie rien");
+}
+
+#[test]
+fn suppression_en_deux_clics_et_annulee_en_quittant() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::DeleteSession(id));
+    assert_eq!(a.store.sessions.len(), 1, "premier clic : confirmation");
+    let _ = a.update(Msg::HoverSession(None));
+    assert_eq!(a.confirm_delete_session, None, "quitter la ligne annule");
+    let _ = a.update(Msg::DeleteSession(id));
+    let _ = a.update(Msg::DeleteSession(id));
+    assert!(a.store.sessions.is_empty());
+}
+
+#[test]
+fn favoris_groupes_compact() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::ToggleFavorite(id));
+    assert!(a.store.sessions[0].favorite);
+    let _ = a.update(Msg::ToggleGroup("Labo".into()));
+    assert_eq!(a.store.layout.collapsed_groups, ["Labo"]);
+    let _ = a.update(Msg::ToggleGroup("Labo".into()));
+    assert!(a.store.layout.collapsed_groups.is_empty());
+    let _ = a.update(Msg::ToggleCompact);
+    assert!(a.store.layout.compact);
+}
+
+// ------------------------------------------------------------ onglets et connexion
+
+#[test]
+fn ouvrir_une_session() {
+    let mut a = app();
+    let sans_cle = add_session(&mut a, AuthMethod::Key, "");
+    let pwd = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::Connect(sans_cle));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)), "clé non renseignée : erreur claire");
+    let _ = a.update(Msg::Connect(pwd));
+    assert!(matches!(a.tabs[1].files.conn, Conn::NeedSecret), "mot de passe : on le demande");
+    assert_eq!(a.active, Some(1));
+    let _ = a.update(Msg::Connect(sans_cle));
+    assert_eq!(a.tabs.len(), 2, "session déjà ouverte : pas de doublon");
+    assert_eq!(a.active, Some(0), "… on revient sur son onglet");
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!((a.tabs.len(), a.active), (1, Some(0)));
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!((a.tabs.len(), a.active), (0, None));
+}
+
+#[test]
+fn reconnexion_echec_reseau_continue_mais_cle_changee_arrete() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    a.tabs[0].files.conn = Conn::Lost { attempts: 2, last_try: Instant::now(), in_flight: true, last_error: String::new() };
+    let _ = a.update(Msg::Connected(tab, Err("Connexion refusée".to_string().into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { in_flight: false, .. }), "on réessaiera");
+    let kp = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[9; 32]);
+    let key = russh::keys::PrivateKey::from(kp).public_key().clone();
+    let _ = a.update(Msg::Connected(tab, Err(ConnectError::KeyChanged { host: "10.0.0.1".into(), port: 22, fingerprint: "SHA256:x".into(), key, line: 1 })));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(ConnectError::KeyChanged { .. })), "reflash : on demande");
+}
+
+#[test]
+fn selection_multiple_et_clic_sur_un_element_deja_selectionne() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.entries = entries(&["a", "b", "c"]);
+    let _ = a.update(Msg::RowPress(Pane::Remote, "a".into()));
+    let _ = a.update(Msg::MouseUp);
+    let _ = a.update(Msg::Modifiers(Modifiers::SHIFT));
+    let _ = a.update(Msg::RowPress(Pane::Remote, "c".into()));
+    let _ = a.update(Msg::MouseUp);
+    let _ = a.update(Msg::Modifiers(Modifiers::empty()));
+    assert_eq!(a.tabs[0].files.selected, ["a", "b", "c"]);
+    // Appui sur « b » : la sélection reste (pour pouvoir la glisser)…
+    let _ = a.update(Msg::RowPress(Pane::Remote, "b".into()));
+    assert_eq!(a.tabs[0].files.selected.len(), 3);
+    assert_eq!(a.dnd.as_ref().unwrap().names, ["a", "b", "c"], "on glisserait les trois");
+    // … et un simple clic sans glisser ne garde que lui.
+    let _ = a.update(Msg::MouseUp);
+    assert_eq!(a.tabs[0].files.selected, ["b"]);
+}
+
+#[test]
+fn glisser_demarre_apres_quelques_pixels() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.entries = entries(&["a"]);
+    let _ = a.update(Msg::RowPress(Pane::Remote, "a".into()));
+    let _ = a.update(Msg::PressMove(Point::new(100.0, 100.0)));
+    let _ = a.update(Msg::PressMove(Point::new(103.0, 101.0)));
+    assert!(!a.dnd.as_ref().unwrap().active, "4 px : pas encore un glisser");
+    let _ = a.update(Msg::PressMove(Point::new(110.0, 104.0)));
+    assert!(a.dnd.as_ref().unwrap().active);
+    let _ = a.update(Msg::HoverPane(Some(Pane::Remote)));
+    let _ = a.update(Msg::MouseUp);
+    assert!(a.dnd.is_none(), "déposé sur son propre panneau : rien");
+}
+
+#[test]
+fn panneaux_bornes() {
+    let mut a = app();
+    let _ = a.update(Msg::DragStart(Split::Sidebar));
+    let _ = a.update(Msg::DragMove(Point::new(5.0, 0.0)));
+    assert_eq!(a.store.layout.sidebar_width, 200.0);
+    let _ = a.update(Msg::DragMove(Point::new(9000.0, 0.0)));
+    assert_eq!(a.store.layout.sidebar_width, 480.0);
+    let _ = a.update(Msg::DragEnd);
+    let _ = a.update(Msg::DragStart(Split::Local));
+    let _ = a.update(Msg::DragMove(Point::new(0.0, 0.0)));
+    assert_eq!(a.store.layout.local_height, a.window_size.height - 300.0, "le panneau cible garde de la place");
+    let _ = a.update(Msg::DragEnd);
+    assert!(a.drag.is_none());
+}
+
+// ------------------------------------------------------------ refus et sudo
+
+#[test]
+fn envoi_refuse_rejoue_toute_la_file() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let f = &mut a.tabs[0].files;
+    f.current_upload = vec!["a".into()];
+    f.upload_dir = "/etc".into();
+    f.queue = VecDeque::from([("/etc".into(), PathBuf::from("b")), ("/tmp".into(), PathBuf::from("c"))]);
+    f.transfer = Some(("↑ a".into(), 0.3));
+    let tab = a.tabs[0].id;
+    let d = Denied { dir: "/etc".into(), user: "admin".into(), owner: "root".into() };
+    let _ = a.update(Msg::Transfer(tab, Transfer::Denied(d)));
+    let f = &a.tabs[0].files;
+    assert!(f.transfer.is_none() && f.queue.is_empty());
+    match &f.denied {
+        Some((d, Pending::Upload(p))) => {
+            assert_eq!((d.user.as_str(), d.owner.as_str()), ("admin", "root"));
+            let want = [("/etc", "a"), ("/etc", "b"), ("/tmp", "c")].map(|(d, p)| (d.to_string(), PathBuf::from(p)));
+            assert_eq!(p, &want, "chacun garde sa destination");
+        }
+        x => panic!("refus attendu, obtenu {:?}", x.as_ref().map(|x| &x.1)),
+    }
+}
+
+#[test]
+fn toujours_sudo_est_enregistre() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let d = Denied { dir: "/etc".into(), user: "admin".into(), owner: "root".into() };
+    a.tabs[0].files.denied = Some((d.clone(), Pending::Mkdir("/etc/x".into())));
+    let _ = a.update(Msg::SudoOnce);
+    assert!(a.tabs[0].sudo_now && !a.store.sessions[0].use_sudo, "une fois : pas enregistré");
+    a.tabs[0].files.denied = Some((d, Pending::Mkdir("/etc/x".into())));
+    let _ = a.update(Msg::SudoAlways);
+    assert!(a.store.sessions[0].use_sudo && a.tabs[0].session.use_sudo, "toujours : enregistré");
+}
+
+#[test]
+fn mot_de_passe_sudo_saisi_puis_garde() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.sudo_ask = Some(Pending::Remove(vec!["/etc/x".into()]));
+    let _ = a.update(Msg::SudoInput("secret".into()));
+    let _ = a.update(Msg::SudoSubmit);
+    assert_eq!(a.tabs[0].sudo_pw.as_deref(), Some("secret"));
+    assert!(a.tabs[0].files.sudo_input.is_empty(), "champ vidé");
+    assert!(a.tabs[0].files.sudo_ask.is_none());
+}
+
+// ------------------------------------------------------------ raccourcis
+
+fn key(c: &str) -> iced::keyboard::Key {
+    iced::keyboard::Key::Character(c.into())
+}
+
+#[test]
+fn raccourcis_hors_et_dans_le_terminal() {
+    use iced::keyboard::Key;
+    use iced::keyboard::key::Named;
+    let ctrl = Modifiers::CTRL;
+    let cs = Modifiers::CTRL | Modifiers::SHIFT;
+    // Hors terminal / champ : raccourcis courts.
+    assert_eq!(shortcut(&key("t"), ctrl, false), Some(Shortcut::NewSession));
+    assert_eq!(shortcut(&key("w"), ctrl, false), Some(Shortcut::CloseTab));
+    assert_eq!(shortcut(&Key::Named(Named::F2), Modifiers::empty(), false), Some(Shortcut::Rename));
+    assert_eq!(shortcut(&Key::Named(Named::Delete), Modifiers::empty(), false), Some(Shortcut::Delete));
+    assert_eq!(shortcut(&key("a"), ctrl, false), Some(Shortcut::SelectAll));
+    // Dans le terminal (touche prise) : Ctrl+W et Suppr restent au shell…
+    assert_eq!(shortcut(&key("w"), ctrl, true), None);
+    assert_eq!(shortcut(&Key::Named(Named::Delete), Modifiers::empty(), true), None);
+    assert_eq!(shortcut(&key("a"), ctrl, true), None);
+    // … mais les variantes avec Maj marchent partout.
+    assert_eq!(shortcut(&key("W"), cs, true), Some(Shortcut::CloseTab));
+    assert_eq!(shortcut(&key("T"), cs, true), Some(Shortcut::NewSession));
+    assert_eq!(shortcut(&Key::Named(Named::Tab), ctrl, true), Some(Shortcut::NextTab));
+    assert_eq!(shortcut(&Key::Named(Named::Tab), cs, true), Some(Shortcut::PrevTab));
+    // Zoom, y compris Ctrl+0 en AZERTY (« à »).
+    assert_eq!(shortcut(&key("+"), cs, true), Some(Shortcut::ZoomIn));
+    assert_eq!(shortcut(&key("à"), ctrl, false), Some(Shortcut::ZoomReset));
+    assert_eq!(shortcut(&key("x"), Modifiers::empty(), false), None);
+    // Tab : champ suivant dans la fiche ; dans le terminal il reste au shell (complétion).
+    assert_eq!(shortcut(&Key::Named(Named::Tab), Modifiers::empty(), false), Some(Shortcut::FocusNext));
+    assert_eq!(shortcut(&Key::Named(Named::Tab), Modifiers::SHIFT, false), Some(Shortcut::FocusPrev));
+    assert_eq!(shortcut(&Key::Named(Named::Tab), Modifiers::empty(), true), None);
+}
+
+#[test]
+fn ctrl_a_puis_suppr_demande_confirmation() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.entries = entries(&["a", "b"]);
+    let _ = a.update(Msg::RowPress(Pane::Remote, "a".into()));
+    let _ = a.update(Msg::MouseUp);
+    let _ = a.update(Msg::Shortcut(Shortcut::SelectAll));
+    assert_eq!(a.tabs[0].files.selected, ["a", "b"]);
+    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    assert!(a.tabs[0].files.confirm_delete, "Suppr ne supprime pas directement");
+    let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+    assert!(!a.tabs[0].files.confirm_delete);
+}
+
+#[test]
+fn onglet_suivant_en_boucle() {
+    let mut a = app();
+    for _ in 0..3 {
+        let id = add_session(&mut a, AuthMethod::Password, "");
+        let _ = a.update(Msg::Connect(id));
+    }
+    assert_eq!(a.active, Some(2));
+    let _ = a.update(Msg::Shortcut(Shortcut::NextTab));
+    assert_eq!(a.active, Some(0));
+    let _ = a.update(Msg::Shortcut(Shortcut::PrevTab));
+    assert_eq!(a.active, Some(2));
+}
+
+#[test]
+fn zoom_borne_et_reinitialise() {
+    let mut a = app();
+    for _ in 0..20 {
+        let _ = a.update(Msg::Shortcut(Shortcut::ZoomIn));
+    }
+    assert_eq!(a.store.prefs.ui_scale, 1.8);
+    let _ = a.update(Msg::Shortcut(Shortcut::ZoomReset));
+    assert_eq!(a.store.prefs.ui_scale, 1.0);
+    let _ = a.update(Msg::PrefTermFont(50.0));
+    assert_eq!(a.store.prefs.term_font, 24.0);
+}
+
+// ------------------------------------------------------------ notifications, tri, menus
+
+#[test]
+fn message_d_etat_devient_notification_sans_doublon() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Err("disque plein".into()))));
+    assert_eq!(a.toasts.len(), 1);
+    assert!(a.toasts[0].error && a.toasts[0].text.contains("disque plein"));
+    let _ = a.update(Msg::Noop);
+    assert_eq!(a.toasts.len(), 1, "état inchangé : pas de nouvelle notification");
+    let tid = a.toasts[0].id;
+    let _ = a.update(Msg::ToastClose(tid));
+    assert!(a.toasts.is_empty());
+}
+
+#[test]
+fn tri_par_colonne() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.entries = vec![
+        Entry { name: "petit".into(), size: 1, mtime: Some(30), ..Default::default() },
+        Entry { name: "gros".into(), size: 900, mtime: Some(10), ..Default::default() },
+        Entry { name: "moyen".into(), size: 50, mtime: Some(20), ..Default::default() },
+    ];
+    let names = |a: &App| a.tabs[0].files.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    let _ = a.update(Msg::SortBy(Pane::Remote, remote::SortKey::Size));
+    assert_eq!(names(&a), ["gros", "moyen", "petit"], "taille : plus gros d'abord");
+    let _ = a.update(Msg::SortBy(Pane::Remote, remote::SortKey::Size));
+    assert_eq!(names(&a), ["petit", "moyen", "gros"], "second clic : inverse");
+    let _ = a.update(Msg::SortBy(Pane::Remote, remote::SortKey::Date));
+    assert_eq!(names(&a), ["petit", "moyen", "gros"], "date : plus récent d'abord");
+    let _ = a.update(Msg::SortBy(Pane::Remote, remote::SortKey::Name));
+    assert_eq!(names(&a), ["gros", "moyen", "petit"]);
+    assert_eq!(a.store.layout.remote_sort, remote::SortKey::Name);
+}
+
+#[test]
+fn clic_droit_selectionne_et_droits_preremplis() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].files.entries = vec![
+        Entry { name: "run.sh".into(), mode: Some(0o750), ..Default::default() },
+        Entry { name: "b".into(), ..Default::default() },
+    ];
+    let _ = a.update(Msg::ListCursor(Pane::Remote, Point::new(40.0, 80.0)));
+    let _ = a.update(Msg::FileMenuOpen(Pane::Remote, "run.sh".into()));
+    assert_eq!(a.tabs[0].files.selected, ["run.sh"]);
+    assert_eq!(a.file_menu.map(|m| (m.pane, m.at)), Some((Pane::Remote, Point::new(40.0, 80.0))));
+    let _ = a.update(Msg::ChmodStart);
+    assert!(a.file_menu.is_none(), "une action ferme le menu");
+    assert_eq!(a.tabs[0].files.chmod.as_deref(), Some("750"));
+    let _ = a.update(Msg::ChmodInput("7x7".into()));
+    let _ = a.update(Msg::ChmodOk);
+    assert!(a.tabs[0].files.status.starts_with("Erreur"), "droits invalides refusés");
+}
+
+#[test]
+fn theme_clair_et_sombre() {
+    let mut a = app();
+    let _ = a.update(Msg::ToggleTheme);
+    // (la palette globale est partagée entre tests parallèles : on vérifie la préférence)
+    assert!(a.store.prefs.light);
+    let _ = a.update(Msg::ToggleTheme);
+    assert!(!a.store.prefs.light);
+}
+
+// ------------------------------------------------------------ plusieurs cibles, journal
+
+#[test]
+fn ouvrir_un_groupe() {
+    let mut a = app();
+    for g in ["Banc", "Banc", "Labo"] {
+        let id = add_session(&mut a, AuthMethod::Password, "");
+        a.store.sessions.last_mut().unwrap().group = g.into();
+        let _ = id;
+    }
+    let _ = a.update(Msg::OpenGroup("Banc".into()));
+    assert_eq!(a.tabs.len(), 2);
+    let _ = a.update(Msg::OpenGroup("Banc".into()));
+    assert_eq!(a.tabs.len(), 2, "déjà ouverts : pas de doublons");
+}
+
+#[test]
+fn diffusion_choix_des_onglets() {
+    let mut a = app();
+    for _ in 0..2 {
+        let id = add_session(&mut a, AuthMethod::Password, "");
+        let _ = a.update(Msg::Connect(id));
+    }
+    let _ = a.update(Msg::ToggleBroadcast);
+    assert!(a.broadcast);
+    let t0 = a.tabs[0].id;
+    let _ = a.update(Msg::BroadcastInclude(t0));
+    assert!(!a.tabs[0].broadcast_on && a.tabs[1].broadcast_on);
+    let _ = a.update(Msg::BroadcastLine("uptime".into()));
+    let _ = a.update(Msg::BroadcastSend);
+    assert!(a.broadcast_line.is_empty());
+    assert!(a.toasts.last().unwrap().text.contains("0 cible"), "aucune cible connectée ici");
+}
+
+#[test]
+fn journal_demarre_et_s_arrete() {
+    let mut a = app();
+    let dir = std::env::temp_dir().join(format!("lucarne-logs-{}", std::process::id()));
+    a.store.prefs.log_dir = dir.display().to_string();
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    a.store.sessions[0].name = "Banc / 2".into();
+    let _ = a.update(Msg::Connect(id));
+    let _ = a.update(Msg::ToggleLog);
+    let path = a.tabs[0].log_path.clone().expect("journal démarré");
+    assert!(path.starts_with(dir.join("Banc _ 2")), "un dossier par session, nom sûr : {path:?}");
+    a.tabs[0].log.lock().unwrap().as_mut().unwrap().feed(b"\x1b[32mhello\x1b[0m\r\n", "T").unwrap();
+    let _ = a.update(Msg::ToggleLog);
+    assert!(a.tabs[0].log_path.is_none());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("début du journal") && text.contains("[T] hello") && text.contains("fin du journal"), "{text}");
+}
+
+
+// ------------------------------------------------------------ sessions multiples, performances
+
+#[test]
+fn deuxieme_onglet_sur_la_meme_session() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::Connect(id));
+    let _ = a.update(Msg::Connect(id));
+    assert_eq!(a.tabs.len(), 1, "clic simple : on revient à l'onglet");
+    let _ = a.update(Msg::ConnectNew(id));
+    assert_eq!(a.tabs.len(), 2);
+    assert_eq!(a.active, Some(1));
+    a.modifiers = Modifiers::CTRL;
+    let _ = a.update(Msg::Connect(id));
+    assert_eq!(a.tabs.len(), 3, "Ctrl+clic ouvre aussi un onglet de plus");
+    assert_eq!(crate::view::tab_label(&a.tabs, 0), a.tabs[0].session.label());
+    assert!(crate::view::tab_label(&a.tabs, 2).ends_with("(3)"));
+    assert_ne!(a.tabs[1].id, a.tabs[2].id);
+}
+
+#[test]
+fn dupliquer_une_session() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "~/.ssh/k");
+    {
+        let s = &mut a.store.sessions[0];
+        s.name = "Banc".into();
+        s.favorite = true;
+        s.group = "Labo".into();
+        s.last_dir = "/opt/app".into();
+    }
+    let _ = a.update(Msg::DuplicateSession(id));
+    let e = a.editor.clone().expect("fiche de la copie");
+    assert_ne!(e.id, id);
+    assert_eq!(e.name, "Banc (copie)");
+    assert_eq!((e.host.as_str(), e.group.as_str(), e.key_path.as_str()), ("10.0.0.1", "Labo", "~/.ssh/k"));
+    assert!(!e.favorite && e.last_dir.is_empty());
+    assert_eq!(a.store.sessions.len(), 1, "rien d'enregistré avant « Enregistrer »");
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert_eq!(a.store.sessions.len(), 2);
+}
+
+#[test]
+fn releve_de_performances_route_vers_le_bon_onglet() {
+    let mut a = app();
+    for _ in 0..2 {
+        let id = add_session(&mut a, AuthMethod::Password, "");
+        let _ = a.update(Msg::Connect(id));
+    }
+    let t0 = a.tabs[0].id;
+    a.tabs[0].mon.busy = true;
+    let out = String::from_utf8(
+        std::process::Command::new("sh").arg("-c").arg(lucarne::monitor::script(false)).output().unwrap().stdout,
+    )
+    .unwrap();
+    let _ = a.update(Msg::MonSample(t0, Ok(out)));
+    assert!(!a.tabs[0].mon.busy);
+    assert!(a.tabs[0].mon.stats.is_some());
+    assert!(a.tabs[1].mon.stats.is_none());
+    let _ = a.update(Msg::MonSample(t0, Err("coupé".into())));
+    assert!(a.tabs[0].mon.stats.is_some(), "on garde le dernier relevé");
+    assert_eq!(a.tabs[0].mon.error.as_deref(), Some("coupé"));
+    // Onglet fermé entre-temps : ignoré sans paniquer.
+    let _ = a.update(Msg::MonSample(9999, Ok(String::new())));
+    let _ = a.update(Msg::MonSort(lucarne::monitor::ProcSort::Mem));
+    assert_eq!(a.tabs[1].mon.sort, lucarne::monitor::ProcSort::Mem, "tri sur l'onglet actif");
+}
+
+#[test]
+fn detail_et_preference_des_performances() {
+    let mut a = app();
+    assert!(a.store.prefs.monitor, "activé par défaut");
+    let _ = a.update(Msg::MonOpen(true));
+    assert!(a.mon_open);
+    let _ = a.update(Msg::PrefMonitor(false));
+    assert!(!a.store.prefs.monitor && !a.mon_open);
+    // Pas d'onglet connecté : le relevé ne lance rien.
+    let _ = a.update(Msg::MonTick);
+    let _ = a.update(Msg::TermScrollTo(10));
+}
+
+
+// ------------------------------------------------------------ commandes favorites
+
+fn snippet(a: &mut App, name: &str, cmd: &str, abbrev: &str, key: &str) -> u64 {
+    let _ = a.update(Msg::NewSnippet);
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Name(name.into())));
+    let f = a.snippet_form.as_mut().unwrap();
+    f.content = iced::widget::text_editor::Content::with_text(cmd);
+    f.s.key = key.into();
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Abbrev(abbrev.into())));
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Save));
+    a.snippet_form.as_ref().unwrap().s.id
+}
+
+#[test]
+fn creer_modifier_supprimer_une_commande() {
+    let mut a = app();
+    let id = snippet(&mut a, "Statut", "systemctl status app\n", " st ", "f9");
+    assert_eq!(a.store.snippets.len(), 1);
+    let s = &a.store.snippets[0];
+    assert_eq!((s.command.as_str(), s.abbrev.as_str(), s.key.as_str()), ("systemctl status app", "st", "F9"), "nettoyé et normalisé");
+    // Deuxième commande avec la même abréviation : refusée, rien d'enregistré.
+    snippet(&mut a, "Autre", "uptime", "st", "");
+    assert_eq!(a.store.snippets.len(), 1);
+    assert!(a.snippet_form.as_ref().unwrap().error.as_deref().unwrap().contains("déjà"));
+    // Suppression en deux clics.
+    let _ = a.update(Msg::OpenSnippets(Some(id)));
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Delete));
+    assert_eq!(a.store.snippets.len(), 1);
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Delete));
+    assert!(a.store.snippets.is_empty());
+}
+
+#[test]
+fn capture_d_un_raccourci() {
+    use iced::keyboard::{Key, key::Named};
+    let mut a = app();
+    let _ = a.update(Msg::NewSnippet);
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Capture));
+    assert!(a.snippet_form.as_ref().unwrap().capturing);
+    // Lettre seule : refusée, on reste en capture.
+    let _ = a.update(Msg::Key(Key::Character("r".into()), Modifiers::empty(), true));
+    let f = a.snippet_form.as_ref().unwrap();
+    assert!(f.capturing && f.error.is_some() && f.s.key.is_empty());
+    let _ = a.update(Msg::Key(Key::Named(Named::F5), Modifiers::SHIFT, true));
+    let f = a.snippet_form.as_ref().unwrap();
+    assert!(!f.capturing && f.error.is_none());
+    assert_eq!(f.s.key, "Maj+F5");
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Capture));
+    let _ = a.update(Msg::Key(Key::Named(Named::Escape), Modifiers::empty(), false));
+    assert!(!a.snippet_form.as_ref().unwrap().capturing, "Échap annule");
+    assert_eq!(a.snippet_form.as_ref().unwrap().s.key, "Maj+F5", "sans rien changer");
+}
+
+#[test]
+fn raccourci_lance_la_commande_avec_confirmation_si_dangereuse() {
+    use iced::keyboard::{Key, key::Named};
+    let mut a = app();
+    let sid = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::Connect(sid));
+    let id = snippet(&mut a, "Arrêt", "shutdown -h now", "toto", "F9");
+    let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+    assert!(!a.snippets_open);
+    let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
+    assert_eq!(a.snippet_confirm, Some((id, 0)), "shutdown : confirmation d'office");
+    let _ = a.update(Msg::SnippetConfirm(false));
+    assert_eq!(a.snippet_confirm, None);
+    // Commande sans danger : envoyée directement (ici pas de terminal → message d'erreur).
+    let id2 = snippet(&mut a, "Uptime", "uptime", "", "Alt+U");
+    let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+    let _ = a.update(Msg::Key(Key::Character("u".into()), Modifiers::ALT, false));
+    assert_eq!(a.snippet_confirm, None);
+    assert!(a.toasts.last().unwrap().text.contains("pas de terminal"));
+    let _ = id2;
+    // Pendant l'écran des commandes, les raccourcis ne lancent rien.
+    let _ = a.update(Msg::OpenSnippets(None));
+    let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
+    assert_eq!(a.snippet_confirm, None);
+}
+
+#[test]
+fn touches_reservees_au_terminal() {
+    use iced::keyboard::key::Named;
+    use iced_term::bindings::InputKind;
+    let mut a = app();
+    let s1 = add_session(&mut a, AuthMethod::Password, "");
+    snippet(&mut a, "A", "uptime", "", "F9");
+    snippet(&mut a, "B", "df -h", "", "Ctrl+Maj+K");
+    a.snippet_form.as_mut().unwrap().s.scope = lucarne::snippets::Scope::Session(s1 + 1000);
+    let _ = a.update(Msg::SnippetEdit(SnippetEd::Save));
+    let sess = a.store.sessions[0].clone();
+    let keys = pass_keys(&a.store.snippets, &sess);
+    assert_eq!(keys, vec![(InputKind::KeyCode(Named::F9), Modifiers::empty())], "B est pour une autre session");
+    assert_eq!(
+        key_spec(&iced::keyboard::Key::Character("K".into()), Modifiers::CTRL | Modifiers::SHIFT).unwrap().to_string(),
+        "Ctrl+Maj+K"
+    );
+}
+
+// ------------------------------------------------------------ dossiers, débit, terminal local
+
+#[test]
+fn recuperer_des_dossiers_demande_avant_de_fusionner() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let pc = std::env::temp_dir().join(format!("lucarne-ui-dl-{}", std::process::id()));
+    std::fs::create_dir_all(pc.join("projet")).unwrap();
+    let f = &mut a.tabs[0].files;
+    f.local_dir = pc;
+    f.entries = ["projet", "neuf"].iter().map(|n| Entry { name: n.to_string(), is_dir: true, ..Default::default() }).collect();
+    let _ = a.update(Msg::DownloadInto(vec!["projet".into(), "neuf".into()]));
+    let o = a.tabs[0].files.overwrite.as_ref().expect("confirmation avant de fusionner dans un dossier existant");
+    assert_eq!(o.conflicts, vec!["projet"]);
+    assert!(o.all.len() == 2 && o.all.iter().all(|p| p.is_dir));
+}
+
+#[test]
+fn debit_suivi_pendant_le_transfert_puis_efface() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    a.tabs[0].files.transfer = Some(("↓ projet/".into(), 0.0));
+    let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 1000, total: 4000 }));
+    let f = &a.tabs[0].files;
+    assert_eq!(f.transfer.as_ref().unwrap().1, 0.25);
+    assert_eq!(f.rate.as_ref().unwrap().label, "↓ projet/");
+    // Un autre transfert repart de zéro.
+    a.tabs[0].files.transfer = Some(("↑ b".into(), 0.0));
+    let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 10, total: 100 }));
+    assert_eq!(a.tabs[0].files.rate.as_ref().unwrap().label, "↑ b");
+    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("b envoyé".into()))));
+    let f = &a.tabs[0].files;
+    assert!(f.rate.is_none() && f.transfer.is_none());
+    assert_eq!(f.status, "b envoyé", "trop court pour afficher une vitesse moyenne");
+}
+
+#[test]
+fn terminal_local_sans_connexion() {
+    let mut a = app();
+    let _ = a.update(Msg::OpenLocalTerm);
+    let t = &a.tabs[0];
+    assert!(t.local && t.term.is_some(), "shell local lancé : {}", t.files.status);
+    assert!(!t.session.host.is_empty(), "nom du shell affiché");
+    assert!(!t.broadcast_on, "hors diffusion");
+    let _ = a.update(Msg::ToggleLog);
+    assert!(a.tabs[0].log_path.is_none(), "pas de journal pour le terminal local");
+    let _ = a.update(Msg::Shortcut(Shortcut::LocalTerminal));
+    assert_eq!(a.tabs.len(), 2);
+    assert_eq!(crate::view::tab_label(&a.tabs, 1), "Ce PC (2)");
+    let _ = a.update(Msg::Tick);
+    assert!(matches!(a.tabs[0].files.conn, Conn::NeedSecret), "jamais de reconnexion");
+    let _ = a.update(Msg::CloseTab(1));
+    let _ = a.update(Msg::CloseTab(0));
+    assert!(a.tabs.is_empty());
+}
+
+#[test]
+fn ctrl_maj_l_reserve() {
+    let m = Modifiers::CTRL | Modifiers::SHIFT;
+    assert_eq!(shortcut(&key("L"), m, true), Some(Shortcut::LocalTerminal), "marche aussi depuis le terminal");
+}
+
+#[test]
+fn vue_construite_dans_les_nouveaux_etats() {
+    let mut a = app();
+    let _ = a.view();
+    let _ = a.update(Msg::OpenLocalTerm);
+    let _ = a.view();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[1].id;
+    a.tabs[1].files.transfer = Some(("↓ un dossier au nom vraiment très très long/".into(), 0.0));
+    let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 1, total: 10 }));
+    let _ = a.view();
+    let _ = a.update(Msg::ToggleBroadcast);
+    let _ = a.view();
+    let _ = a.update(Msg::OpenPrefs);
+    let _ = a.view();
+}
+
+// ------------------------------------------------------------ envoi par lot
+
+#[test]
+fn envoi_par_lot_une_ligne_d_historique_par_fichier() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    let f = &mut a.tabs[0].files;
+    f.transfer = Some(("↑ 2 éléments".into(), 0.5));
+    f.current_upload = vec!["C:/x/a.txt".into(), "C:/x/b.txt".into()];
+    f.upload_dir = "/opt/app".into();
+    f.cwd = "/ailleurs".into(); // on a navigué pendant l'envoi
+    let _ = a.update(Msg::Transfer(tab, Transfer::Hashed("C:/x/a.txt".into(), "0123".into())));
+    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("2 fichiers envoyés".into()))));
+    let find = |n: &str| a.history.iter().find(|h| h.name == n).expect(n);
+    assert_eq!((find("a.txt").remote_path.as_str(), find("a.txt").md5.as_deref()), ("/opt/app/a.txt", Some("0123")));
+    assert_eq!((find("b.txt").remote_path.as_str(), find("b.txt").md5.as_deref()), ("/opt/app/b.txt", None));
+    let f = &a.tabs[0].files;
+    assert!(f.transfer.is_none() && f.current_upload.is_empty() && f.hashes.is_empty());
+}
+
+// ------------------------------------------------------------ conflits d'édition
+
+fn with_edit(a: &mut App, base: &str) -> (u64, PathBuf) {
+    let id = add_session(a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let local = PathBuf::from("C:/tmp/lucarne/edit/1/config.ini");
+    a.tabs[0].files.edits.push(RemoteEdit {
+        remote_path: "/etc/config.ini".into(),
+        local: local.clone(),
+        stamp: None,
+        uploading: true,
+        saves: 0,
+        base_md5: Some(base.into()),
+        sent_md5: None,
+        conflict: None,
+    });
+    (a.tabs[0].id, local)
+}
+
+#[test]
+fn fichier_change_sur_la_cible_rien_n_est_envoye() {
+    let mut a = app();
+    let (tab, local) = with_edit(&mut a, "aaaa");
+    let _ = a.update(Msg::EditChecked(tab, local.clone(), Some("bbbb".into())));
+    let f = &a.tabs[0].files;
+    assert_eq!(f.edits[0].conflict.as_deref(), Some("bbbb"));
+    assert!(!f.edits[0].uploading);
+    assert!(f.status.contains("a changé sur la cible"), "{}", f.status);
+    // Tant que le conflit n'est pas réglé, les enregistrements ne partent pas.
+    assert!(poll_edits(&mut a.tabs[0]).is_empty());
+    let _ = a.update(Msg::EditConflict(local, EditChoice::Later));
+    assert!(a.tabs[0].files.edits[0].conflict.is_none());
+}
+
+#[test]
+fn meme_version_ou_md5_inconnu_pas_de_conflit() {
+    let mut a = app();
+    let (tab, local) = with_edit(&mut a, "aaaa");
+    let _ = a.update(Msg::EditChecked(tab, local.clone(), Some("aaaa".into())));
+    assert!(a.tabs[0].files.edits[0].conflict.is_none());
+    let _ = a.update(Msg::EditChecked(tab, local, None));
+    assert!(a.tabs[0].files.edits[0].conflict.is_none());
+}
+
+#[test]
+fn leur_version_devient_la_reference() {
+    let mut a = app();
+    let (tab, local) = with_edit(&mut a, "aaaa");
+    a.tabs[0].files.edits[0].conflict = Some("bbbb".into());
+    let theirs = edit::theirs_path(&local);
+    assert_eq!(theirs.file_name().unwrap(), "config.cible.ini");
+    let _ = a.update(Msg::EditTheirs(tab, local, theirs, "bbbb".into(), Ok(())));
+    let e = &a.tabs[0].files.edits[0];
+    assert_eq!((e.base_md5.as_deref(), e.conflict.is_none()), (Some("bbbb"), true));
+    assert!(a.tabs[0].files.status.contains("config.cible.ini"));
+}
+
+#[test]
+fn nom_de_leur_version() {
+    assert_eq!(edit::theirs_path(std::path::Path::new("/t/Makefile")), PathBuf::from("/t/Makefile.cible"));
+    assert_eq!(edit::theirs_path(std::path::Path::new("/t/a.tar.gz")), PathBuf::from("/t/a.tar.cible.gz"));
+}
+
+// ------------------------------------------------------------ suivi du terminal
+
+#[test]
+fn dossier_du_shell_retenu() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    let _ = a.update(Msg::ShellCwd(tab, true, Some("/root".into())));
+    assert_eq!(a.tabs[0].shell_cwd.as_deref(), Some("/root"));
+    let _ = a.update(Msg::ShellCwd(tab, false, None));
+    assert_eq!(a.tabs[0].shell_cwd.as_deref(), Some("/root"), "relevé raté : on garde le dernier");
+    let _ = a.update(Msg::ShellCwd(tab, false, Some("/tmp".into())));
+    assert_eq!(a.tabs[0].shell_cwd.as_deref(), Some("/tmp"));
+}
+
+#[test]
+fn option_suivre_le_terminal_appliquee_aux_onglets_ouverts() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    assert!(!a.tabs[0].session.follow_cd, "désactivé par défaut");
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.update(Msg::Editor(Ed::FollowCd(true)));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert!(a.store.sessions[0].follow_cd && a.tabs[0].session.follow_cd);
+}
+
+// ------------------------------------------------------------ relais (ProxyJump)
+
+#[test]
+fn relais_choisi_dans_la_fiche_puis_protege() {
+    let mut a = app();
+    let relay = add_session(&mut a, AuthMethod::Password, "");
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.update(Msg::Editor(Ed::Jump(Some(relay))));
+    let _ = a.view();
+    let _ = a.update(Msg::Editor(Ed::Save));
+    // Le relais demande un mot de passe : on n'essaie pas sans lui.
+    let _ = a.update(Msg::Connect(id));
+    assert!(matches!(a.tabs[0].files.conn, Conn::NeedSecret));
+    let _ = a.view();
+    let _ = a.update(Msg::RelaySecret("pw relais".into()));
+    let _ = a.update(Msg::ConnectFiles);
+    assert!(matches!(a.tabs[0].files.conn, Conn::Connecting));
+    assert_eq!((a.tabs[0].relay_mem.as_str(), a.tabs[0].secret_mem.as_str()), ("pw relais", ""), "secrets séparés");
+    // Un relais utilisé ne se supprime pas.
+    let _ = a.update(Msg::DeleteSession(relay));
+    let _ = a.update(Msg::DeleteSession(relay));
+    assert_eq!(a.store.sessions.len(), 2);
+}
+
+#[test]
+fn relais_introuvable_ou_en_chaine_jamais_de_connexion_directe() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "k");
+    a.store.sessions[0].jump = Some(99);
+    let _ = a.update(Msg::Connect(id));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)));
+    a.store.sessions[0].jump = Some(id);
+    assert!(a.store.relay(&a.store.sessions[0]).is_err(), "relais qui a lui-même un relais");
+}
+
+// ------------------------------------------------------------ rien ne se perd
+
+fn connected(a: &mut App) -> u64 {
+    let id = add_session(a, AuthMethod::Key, "k");
+    let _ = a.update(Msg::Connect(id));
+    a.tabs[0].id
+}
+
+#[test]
+fn fermeture_avec_travail_en_cours_demande_confirmation() {
+    let mut a = app();
+    connected(&mut a);
+    a.tabs[0].files.transfer = Some(("↑ gros.bin".into(), 0.4));
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!((a.tabs.len(), a.closing), (1, Some(Closing::Tab(a.tabs[0].id))));
+    assert!(a.closing_risks()[0].contains("gros.bin"));
+    let _ = a.view();
+    let _ = a.update(Msg::CloseConfirm(false));
+    assert_eq!((a.tabs.len(), a.closing), (1, None));
+    let _ = a.update(Msg::CloseWindow);
+    assert_eq!(a.closing, Some(Closing::Window));
+    let _ = a.update(Msg::CloseConfirm(false));
+    let _ = a.update(Msg::CloseTab(0));
+    let _ = a.update(Msg::CloseConfirm(true));
+    assert!(a.tabs.is_empty());
+}
+
+#[test]
+fn conflit_non_regle_signale_a_la_fermeture() {
+    let mut a = app();
+    with_edit(&mut a, "aaaa");
+    a.tabs[0].files.edits[0].uploading = false;
+    assert!(a.closing_risks().is_empty(), "rien à envoyer");
+    a.tabs[0].files.edits[0].conflict = Some("bbbb".into());
+    assert!(a.closing_risks()[0].contains("config.ini"));
+}
+
+#[test]
+fn annuler_un_transfert_vide_la_file() {
+    let mut a = app();
+    connected(&mut a);
+    let f = &mut a.tabs[0].files;
+    f.transfer = Some(("↑ a".into(), 0.2));
+    f.current_upload = vec!["a".into()];
+    f.queue = VecDeque::from([("/tmp".into(), PathBuf::from("b"))]);
+    let _ = a.view();
+    let _ = a.update(Msg::TransferCancel);
+    let f = &a.tabs[0].files;
+    assert!(f.transfer.is_none() && f.queue.is_empty() && f.current_upload.is_empty());
+}
+
+#[test]
+fn mot_de_passe_refuse_n_insiste_pas() {
+    let mut a = app();
+    let tab = connected(&mut a);
+    a.tabs[0].files.conn = Conn::Lost { attempts: 1, last_try: Instant::now(), in_flight: true, last_error: String::new() };
+    let _ = a.update(Msg::Connected(tab, Err(remote::AUTH_REFUSED.to_string().into())));
+    match &a.tabs[0].files.conn {
+        Conn::Lost { last_try, last_error, .. } => {
+            assert!(*last_try > Instant::now() + Duration::from_secs(60), "pas d'essai toutes les 2 s");
+            assert!(last_error.contains("3 min"));
+        }
+        _ => panic!("on réessaiera plus tard"),
+    }
+}

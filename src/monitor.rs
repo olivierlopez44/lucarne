@@ -119,13 +119,12 @@ fn sections(out: &str) -> HashMap<&str, Vec<&str>> {
     let mut map: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut cur = "";
     for line in out.lines() {
-        if let Some(name) = line.strip_prefix('@') {
-            if !name.contains(' ') {
+        if let Some(name) = line.strip_prefix('@')
+            && !name.contains(' ') {
                 cur = name.trim();
                 map.entry(cur).or_default();
                 continue;
             }
-        }
         if !cur.is_empty() {
             map.entry(cur).or_default().push(line);
         }
@@ -133,10 +132,7 @@ fn sections(out: &str) -> HashMap<&str, Vec<&str>> {
     map
 }
 
-fn num<T: std::str::FromStr>(s: Option<&str>) -> T
-where
-    T: Default,
-{
+fn num<T: std::str::FromStr + Default>(s: Option<&str>) -> T {
     s.and_then(|x| x.parse().ok()).unwrap_or_default()
 }
 
@@ -355,7 +351,7 @@ impl Stats {
     pub fn sort_procs(&mut self, by: ProcSort) {
         match by {
             ProcSort::Cpu => self.procs.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(b.rss_k.cmp(&a.rss_k))),
-            ProcSort::Mem => self.procs.sort_by(|a, b| b.rss_k.cmp(&a.rss_k)),
+            ProcSort::Mem => self.procs.sort_by_key(|p| std::cmp::Reverse(p.rss_k)),
             ProcSort::Pid => self.procs.sort_by_key(|p| p.pid),
             ProcSort::Name => self.procs.sort_by_key(|a| a.comm.to_lowercase()),
         }
@@ -640,8 +636,7 @@ mod tests {
         // Relevé tronqué (connexion coupée) : pas de @end.
         let s = sample(1, 1, 1, 1, 1.0);
         assert!(parse(&s[..s.len() / 2]).is_err());
-        let mut m = Monitor::default();
-        m.busy = true;
+        let mut m = Monitor { busy: true, ..Default::default() };
         m.feed("n'importe quoi");
         assert!(!m.busy && m.error.is_some());
         assert!(parse_proc_stat("12 (trop court) S 1 2").is_none());
@@ -673,7 +668,8 @@ mod tests {
     }
 
     /// Le script tourne vraiment avec sh et BusyBox sur cette machine, et
-    /// sa sortie se relit.
+    /// sa sortie se relit (Linux : il lit /proc et /sys).
+    #[cfg(unix)]
     #[test]
     fn script_reel() {
         for prog in ["sh", "/opt/lucarne-bb/busybox"] {

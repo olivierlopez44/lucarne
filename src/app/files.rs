@@ -1,0 +1,350 @@
+//! Panneaux de fichiers (cible et PC) : navigation, sélection, glisser interne, menu clic droit.
+
+use super::*;
+
+/// Clic dans une liste : simple, Ctrl (ajoute/retire) ou Maj (plage).
+pub(super) fn click_select(
+    sel: &mut Vec<String>,
+    anchor: &mut Option<String>,
+    entries: &[Entry],
+    name: &str,
+    m: iced::keyboard::Modifiers,
+) {
+    if m.command() {
+        if let Some(i) = sel.iter().position(|s| s == name) {
+            sel.remove(i);
+        } else {
+            sel.push(name.to_string());
+        }
+        *anchor = Some(name.to_string());
+    } else if m.shift() {
+        let pos = |n: &str| entries.iter().position(|e| e.name == n);
+        let (Some(a), Some(b)) = (anchor.as_deref().and_then(pos), pos(name)) else {
+            *sel = vec![name.to_string()];
+            *anchor = Some(name.to_string());
+            return;
+        };
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        *sel = entries[lo..=hi].iter().map(|e| e.name.clone()).collect();
+    } else {
+        *sel = vec![name.to_string()];
+        *anchor = Some(name.to_string());
+    }
+}
+
+pub(super) fn list(tab: &mut Tab, dir: String) -> Task<Msg> {
+    let Some(r) = tab.files.remote() else { return Task::none() };
+    let id = tab.id;
+    Task::perform(async move { r.list(&dir).await }, move |res| Msg::Listed(id, res))
+}
+
+pub(super) fn list_local(tab: &Tab, dir: PathBuf) -> Task<Msg> {
+    let id = tab.id;
+    Task::perform(local::list(dir), move |r| Msg::LocalListed(id, r))
+}
+
+impl App {
+    fn apply_sorts(&mut self) {
+        let l = &self.store.layout;
+        for t in &mut self.tabs {
+            remote::sort_entries(&mut t.files.entries, l.remote_sort, l.remote_desc);
+            remote::sort_entries(&mut t.files.local_entries, l.local_sort, l.local_desc);
+        }
+    }
+}
+
+impl App {
+    /// Navigation dans les deux panneaux, sélection, glisser interne, menu clic droit, tri.
+    pub(super) fn update_files(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::Listed(id, res) => {
+                let Some(i) = self.tab_index(id) else { return Task::none() };
+                let f = &mut self.tabs[i].files;
+                match res {
+                    Ok((cwd, entries)) => {
+                        f.path_input = cwd.clone();
+                        f.cwd = cwd.clone();
+                        f.entries = entries;
+                        remote::sort_entries(&mut f.entries, self.store.layout.remote_sort, self.store.layout.remote_desc);
+                        f.selected.clear();
+                        let sid = self.tabs[i].session.id;
+                        self.remember(sid, Some(cwd), None);
+                    }
+                    Err(e) => {
+                        f.path_input = f.cwd.clone();
+                        f.status = format!("Erreur : {e}");
+                    }
+                }
+            }
+            Msg::HoverFile(h) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.hovered = h;
+                }
+            }
+            Msg::Open(name) => {
+                self.dnd = None;
+                if let Some(t) = self.active_tab() {
+                    let is_dir = t.files.entries.iter().any(|e| e.name == name && e.is_dir);
+                    if is_dir {
+                        let dir = remote::join(&t.files.cwd, &name);
+                        return list(t, dir);
+                    }
+                    t.files.selected = vec![name.clone()];
+                    if self.store.layout.show_local {
+                        return self.update(Msg::DownloadInto(vec![name]));
+                    }
+                    return self.update(Msg::Download);
+                }
+            }
+            Msg::Up => {
+                if let Some(t) = self.active_tab() {
+                    let dir = remote::parent(&t.files.cwd);
+                    return list(t, dir);
+                }
+            }
+            Msg::Refresh => {
+                if let Some(t) = self.active_tab() {
+                    let dir = t.files.cwd.clone();
+                    return list(t, dir);
+                }
+            }
+            Msg::PathInput(p) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.path_input = p;
+                }
+            }
+            Msg::PathSubmit => {
+                if let Some(t) = self.active_tab() {
+                    let dir = t.files.path_input.clone();
+                    return list(t, dir);
+                }
+            }
+            Msg::RowPress(pane, name) => {
+                self.last_pane = pane;
+                let m = self.modifiers;
+                let Some(t) = self.active_tab() else { return Task::none() };
+                let f = &mut t.files;
+                let (sel, anchor, entries) = match pane {
+                    Pane::Remote => {
+                        f.confirm_delete = false;
+                        (&mut f.selected, &mut f.anchor, &f.entries)
+                    }
+                    Pane::Local => (&mut f.local_selected, &mut f.local_anchor, &f.local_entries),
+                };
+                let mut collapse_to = None;
+                if !m.command() && !m.shift() && sel.len() > 1 && sel.contains(&name) {
+                    // On garde la sélection pour pouvoir la glisser.
+                    collapse_to = Some(name.clone());
+                } else {
+                    click_select(sel, anchor, entries, &name, m);
+                }
+                if !sel.contains(&name) {
+                    self.dnd = None; // Ctrl+clic qui retire l'élément : rien à glisser
+                    return Task::none();
+                }
+                let names = sel.clone();
+                let tab = t.id;
+                self.dnd = Some(Dnd { tab, src: pane, names, collapse_to, origin: None, pos: Point::ORIGIN, active: false });
+            }
+            Msg::PressMove(p) => {
+                let size = self.window_size;
+                let Some(d) = self.dnd.as_mut() else { return Task::none() };
+                d.pos = p;
+                match d.origin {
+                    None => d.origin = Some(p),
+                    // Au-delà de quelques pixels avec le bouton enfoncé : c'est un glisser.
+                    Some(o) if !d.active && (o.x - p.x).abs() + (o.y - p.y).abs() > 6.0 => d.active = true,
+                    _ => {}
+                }
+                // Un fichier de la cible qui sort de la fenêtre : glisser vers l'explorateur.
+                let outside = p.x <= 0.0 || p.y <= 0.0 || p.x >= size.width - 1.0 || p.y >= size.height - 1.0;
+                if d.active && d.src == Pane::Remote && outside {
+                    return self.update(Msg::CursorLeft);
+                }
+            }
+            Msg::CursorLeft => {
+                if let Some(d) = self.dnd.take()
+                    && d.active && d.src == Pane::Remote
+                        && let Some(i) = self.tab_index(d.tab) {
+                            return start_drag_out(&mut self.tabs[i], d.names);
+                        }
+            }
+            Msg::HoverPane(p) => self.hover_pane = p,
+            Msg::MouseUp => {
+                for t in &mut self.tabs {
+                    if let Some(d) = t.files.drag_out.as_mut() {
+                        d.released = true;
+                    }
+                }
+                let Some(d) = self.dnd.take() else { return Task::none() };
+                let Some(i) = self.tab_index(d.tab) else { return Task::none() };
+                if !d.active {
+                    if let Some(only) = d.collapse_to {
+                        let f = &mut self.tabs[i].files;
+                        match d.src {
+                            Pane::Remote => f.selected = vec![only],
+                            Pane::Local => f.local_selected = vec![only],
+                        }
+                    }
+                    return Task::none();
+                }
+                match (d.src, self.hover_pane) {
+                    (Pane::Remote, Some(Pane::Local)) => return self.update(Msg::DownloadInto(d.names)),
+                    (Pane::Local, Some(Pane::Remote)) => {
+                        let dir = self.tabs[i].files.local_dir.clone();
+                        return self.update(Msg::UploadPicked(d.names.iter().map(|n| dir.join(n)).collect()));
+                    }
+                    _ => {}
+                }
+            }
+            Msg::LocalListed(id, res) => {
+                let Some(i) = self.tab_index(id) else { return Task::none() };
+                let f = &mut self.tabs[i].files;
+                match res {
+                    Ok((dir, entries)) => {
+                        f.local_input = dir.display().to_string();
+                        f.local_dir = dir.clone();
+                        f.local_entries = entries;
+                        remote::sort_entries(&mut f.local_entries, self.store.layout.local_sort, self.store.layout.local_desc);
+                        f.local_selected.clear();
+                        let sid = self.tabs[i].session.id;
+                        self.remember(sid, None, Some(dir.display().to_string()));
+                    }
+                    Err(e) => {
+                        f.local_input = f.local_dir.display().to_string();
+                        f.status = format!("Erreur : {e}");
+                    }
+                }
+            }
+            Msg::LocalOpen(name) => {
+                self.dnd = None;
+                if let Some(t) = self.active_tab() {
+                    let path = t.files.local_dir.join(&name);
+                    if path.is_dir() {
+                        return list_local(t, path);
+                    }
+                    if t.local {
+                        return open_path(path);
+                    }
+                    // Double-clic sur un fichier du PC : envoi dans le dossier courant de la cible.
+                    return self.update(Msg::UploadPicked(vec![path]));
+                }
+            }
+            Msg::LocalHover(h) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.local_hovered = h;
+                }
+            }
+            Msg::LocalUp => {
+                if let Some(t) = self.active_tab()
+                    && let Some(parent) = t.files.local_dir.parent().map(|p| p.to_path_buf()) {
+                        return list_local(t, parent);
+                    }
+            }
+            Msg::LocalRefresh => {
+                if let Some(t) = self.active_tab() {
+                    let dir = t.files.local_dir.clone();
+                    return list_local(t, dir);
+                }
+            }
+            Msg::LocalInput(v) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.local_input = v;
+                }
+            }
+            Msg::LocalSubmit => {
+                if let Some(t) = self.active_tab() {
+                    let dir = PathBuf::from(t.files.local_input.trim());
+                    return list_local(t, dir);
+                }
+            }
+            Msg::LocalBrowse => {
+                let start = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.files.local_dir.clone());
+                return Task::perform(
+                    async move {
+                        let mut d = rfd::AsyncFileDialog::new().set_title("Dossier du PC");
+                        if let Some(s) = start {
+                            d = d.set_directory(s);
+                        }
+                        d.pick_folder().await.map(|h| h.path().to_path_buf())
+                    },
+                    Msg::LocalBrowsed,
+                );
+            }
+            Msg::LocalBrowsed(Some(p)) => {
+                if let Some(t) = self.active_tab() {
+                    return list_local(t, p);
+                }
+            }
+            Msg::LocalBrowsed(None) => {}
+            Msg::Modifiers(m) => self.modifiers = m,
+            Msg::Cursor(p) => self.cursor = p,
+            Msg::ListCursor(pane, p) => match pane {
+                Pane::Remote => self.cursor_remote = p,
+                Pane::Local => self.cursor_local = p,
+            },
+            Msg::FileMenuOpen(pane, name) => {
+                self.last_pane = pane;
+                // Position dans la fenêtre ; le menu est dessiné par-dessus tout.
+                let at = if self.cursor != Point::ORIGIN {
+                    self.cursor
+                } else {
+                    match pane {
+                        Pane::Remote => self.cursor_remote,
+                        Pane::Local => self.cursor_local,
+                    }
+                };
+                if let Some(t) = self.active_tab() {
+                    let f = &mut t.files;
+                    let sel = match pane {
+                        Pane::Remote => &mut f.selected,
+                        Pane::Local => &mut f.local_selected,
+                    };
+                    if !sel.contains(&name) {
+                        *sel = vec![name];
+                    }
+                    self.file_menu = Some(FileMenu { pane, at });
+                }
+            }
+            Msg::CopyPath(p) => {
+                self.notify(format!("Chemin copié : {p}"));
+                return iced::clipboard::write(p);
+            }
+            Msg::LocalOpenSystem(name) => {
+                if let Some(t) = self.active_tab() {
+                    return open_path(t.files.local_dir.join(name));
+                }
+            }
+            Msg::LocalReveal(name) => {
+                if let Some(t) = self.active_tab() {
+                    let p = t.files.local_dir.join(name);
+                    return Task::perform(
+                        async move { tokio::task::spawn_blocking(move || opener::reveal(&p).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())? },
+                        |r: Result<(), String>| match r {
+                            Ok(()) => Msg::Noop,
+                            Err(e) => Msg::EditOpened(Err(e)),
+                        },
+                    );
+                }
+            }
+            Msg::SortBy(pane, key) => {
+                let l = &mut self.store.layout;
+                let (k, d) = match pane {
+                    Pane::Remote => (&mut l.remote_sort, &mut l.remote_desc),
+                    Pane::Local => (&mut l.local_sort, &mut l.local_desc),
+                };
+                if *k == key {
+                    *d = !*d;
+                } else {
+                    *k = key;
+                    // Taille et date : du plus grand / récent au plus petit / ancien d'abord.
+                    *d = key != remote::SortKey::Name;
+                }
+                self.apply_sorts();
+                self.save_store();
+            }
+            other => unreachable!("message routé ailleurs : {other:?}"),
+        }
+        Task::none()
+    }
+}

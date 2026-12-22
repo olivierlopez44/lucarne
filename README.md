@@ -10,7 +10,10 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 - **Clé d'hôte** : à la première connexion, l'appli affiche l'empreinte SHA256 et attend ta confirmation. Si la clé a changé (carte reflashée), un bouton remplace l'ancienne ligne de `~/.ssh/known_hosts`, avec une copie `known_hosts.bak`. Le fichier reste compatible OpenSSH.
 - Mot de passe ou phrase de passe gardés **en mémoire seulement**, pour la reconnexion. Jamais sur le disque.
 
+- **Rebond SSH** (équivalent de `ProxyJump`) : dans la fiche, « Passer par un relais » choisit une autre session comme machine intermédiaire. Terminal, fichiers et reconnexion passent par elle. Le relais garde sa propre clé ou son propre mot de passe (demandé à part), et sa clé d'hôte est vérifiée comme celle de la cible. Une session qui sert de relais ne peut pas être supprimée, et Lucarne ne se connecte jamais en direct si le relais manque.
+
 **Sessions**
+- **Import de `~/.ssh/config`** (« Nouvelle session » → « Importer ~/.ssh/config ») : une session par `Host` nommé, avec `HostName`, `Port`, `User`, `IdentityFile`, les valeurs communes des motifs (`Host *`) et `ProxyJump`. Relancer l'import n'ajoute que les nouvelles machines. Ce qui ne marcherait pas (`ProxyCommand`, plusieurs relais, `Include`, `Match`) est écarté et signalé.
 - Port, utilisateur, clé privée (bouton Parcourir, `~/` accepté) ou mot de passe, dossier de départ
 - **Favoris** ★ et **groupes** (Labo, Banc d'essai, Client…), repliables
 - **Recherche** sur le nom, l'hôte, l'utilisateur et le groupe
@@ -18,16 +21,20 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 - Cliquer sur une session déjà ouverte ramène à son onglet. Pour **une connexion de plus** sur la même cible : bouton ⊕ au survol, **Ctrl+clic** ou **clic molette**. Les onglets sont numérotés (« Banc (2) »).
 - **Dupliquer** (icône copie au survol) : ouvre la fiche d'une copie (« … (copie) »), à modifier avant d'enregistrer
 - **Tab / Maj+Tab** passent d'un champ à l'autre dans la fiche et les préférences
+- Option **« Le panneau de fichiers suit le terminal »** (désactivée par défaut) : après un `cd` dans le terminal, le panneau de la cible va dans le même dossier. Rien à configurer sur la cible. Le panneau ne bouge pas pendant une saisie (nouveau dossier, renommage, droits) ; au démarrage, il garde son dossier de départ jusqu'au premier `cd`.
 
 **Fichiers : cible en haut, PC en bas (comme WinSCP)**
 - **Panneau « Ce PC »** sous les fichiers de la cible. Sa hauteur se règle avec le séparateur, et un bouton de la barre d'outils le masque ou l'affiche.
 - **Glisser-déposer interne** d'un panneau à l'autre, dans les deux sens. Une vignette suit le curseur et la zone d'arrivée s'allume.
 - **Double-clic** sur un fichier du PC : il est envoyé dans le dossier courant de la cible. Double-clic sur un fichier de la cible : il est récupéré dans le dossier PC du bas.
-- Si un fichier existe déjà sur le PC, l'appli demande avant de le remplacer.
+- Si un fichier existe déjà, sur le PC **ou sur la cible**, l'appli demande avant de le remplacer.
+- **Annuler** : la croix à côté de la progression arrête le transfert et ce qui attend. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens.
 - Un fichier de la cible glissé **hors de la fenêtre** part vers l'explorateur Windows ou le bureau.
 - **Dossiers de départ** (cible et PC) réglables dans la fiche. Avec l'option « Reprendre les derniers dossiers utilisés », activée par défaut, chaque session rouvre là où tu t'étais arrêté.
 - **Sélection multiple** dans les deux panneaux, comme dans l'Explorateur : Ctrl+clic ajoute ou retire, Maj+clic sélectionne une plage. Une sélection se glisse, s'envoie (« Envoyer (n) » côté PC), se récupère ou se supprime d'un coup. Si des fichiers existent déjà sur le PC, l'appli propose « Tout remplacer », « Garder les miens » ou « Annuler ».
-- **Modifier sur le PC** (icône crayon) : le fichier distant s'ouvre dans ton éditeur, et chaque enregistrement est renvoyé tout seul sur la cible, avec vérification MD5. La liste « En édition sur le PC » montre les fichiers suivis ; ✕ arrête le suivi. L'éditeur se choisit dans ⚙ Préférences (VS Code, Notepad++…). Par défaut, c'est le programme associé, ou le Bloc-notes s'il n'y en a pas.
+- **Modifier sur le PC** (icône crayon) : le fichier distant s'ouvre dans ton éditeur, et chaque enregistrement est renvoyé tout seul sur la cible, avec vérification MD5. La liste « En édition sur le PC » montre les fichiers suivis ; ✕ arrête le suivi.
+  - **Conflit** : avant chaque renvoi, le MD5 du fichier sur la cible est comparé à celui de la version ouverte. Si quelqu'un l'a modifié entre-temps, rien n'est envoyé et l'appli propose « Écraser », « Ouvrir leur version » (récupérée à côté de ta copie, `config.cible.ini`, pour comparer ; ton prochain enregistrement passera sans redemander) ou « Plus tard ».
+ L'éditeur se choisit dans ⚙ Préférences (VS Code, Notepad++…). Par défaut, c'est le programme associé, ou le Bloc-notes s'il n'y en a pas.
 - Les envois qui **écrasent** un fichier gardent ses droits : un script ou un binaire reste exécutable, un `.conf` en 640 reste en 640. L'écriture passe par un `.part` renommé à la fin, donc ça marche aussi pour un binaire en cours d'exécution.
 - **Refus de lecture ou d'écriture** (connecté en `admin`, dossier appartenant à `root`) : l'appli explique la cause (« tu es connecté en *admin*, ce dossier appartient à *root* ») et propose « Passer par sudo » pour cette connexion, « Toujours pour cette session » (option enregistrée dans la fiche) ou « Annuler ». L'action refusée est rejouée automatiquement : envoi, récupération, modification sur le PC, nouveau dossier, renommage ou suppression.
   - Pour écrire via sudo, le fichier est envoyé dans un dossier temporaire de `/tmp` (MD5 vérifié), puis déplacé en root vers la bonne destination. S'il remplace un fichier, il garde ses droits et son propriétaire ; sinon, il prend le propriétaire du dossier. Le dossier temporaire est supprimé ensuite.
@@ -35,11 +42,13 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
   - Mot de passe sudo : avec une session à mot de passe, le mot de passe de connexion est essayé d'abord. Sinon, l'appli le demande une fois et le garde en mémoire pour la connexion, jamais sur le disque. Il passe par l'entrée standard de sudo, jamais sur la ligne de commande.
   - La liste des dossiers n'utilise pas sudo.
 - Navigation : double-clic, ↑, barre de chemin
-- **Envoi par glisser-déposer** depuis l'explorateur, fichiers et dossiers, avec progression et file d'attente
+- **Envoi par glisser-déposer** depuis l'explorateur, fichiers et dossiers, avec progression et file d'attente. Tout ce qui attend part en un seul lot.
 - **Récupération de dossiers entiers** : glisser un dossier de la cible vers « Ce PC » (ou vers l'Explorateur Windows), bouton Récupérer, clic droit « Récupérer le dossier dans le PC ». L'arborescence est recréée sur le PC, dossiers vides compris. Si le dossier existe déjà sur le PC, l'appli demande avant de fusionner. Les liens symboliques sont ignorés et comptés dans le message de fin. Sans panneau « Ce PC », l'appli demande le dossier de destination.
-- **Transferts en parallèle** : les fichiers d'un dossier, envoyé comme récupéré, passent **4 à la fois**, chacun sur son propre canal de la même connexion SSH. Pour beaucoup de petits fichiers, les allers-retours (ouverture du canal, `cat`, `md5sum`) se recouvrent au lieu de s'additionner. Un sous-dossier illisible arrête la récupération avec le diagnostic habituel et la proposition sudo, au lieu de laisser une copie incomplète.
+- **Dossiers de petits fichiers par `tar`** : à partir de 8 fichiers de moins de 1 Mo en moyenne, un dossier passe en une seule archive `tar` au lieu de trois allers-retours par fichier. À l'envoi, l'archive est extraite dans un dossier temporaire à côté de la destination, vérifiée (nombre de fichiers), puis mise en place : les fichiers remplacés gardent leurs droits, et les MD5 sont comparés. Sans `tar` ou sans la place pour cette copie, Lucarne reprend tout seul fichier par fichier.
+- **Transferts en parallèle** : les fichiers d'un dossier, envoyé comme récupéré, ou d'une sélection de plusieurs éléments (« Envoyer (n) »), passent **4 à la fois**, chacun sur son propre canal de la même connexion SSH. Pour beaucoup de petits fichiers, les allers-retours (ouverture du canal, `cat`, `md5sum`) se recouvrent au lieu de s'additionner. Un sous-dossier illisible arrête la récupération avec le diagnostic habituel et la proposition sudo, au lieu de laisser une copie incomplète.
 - **Débit affiché** pendant le transfert, à côté du pourcentage : vitesse sur les 3 dernières secondes et temps restant (`45 % · 11.8 Mo/s · reste 12 s`). Le message de fin et l'historique donnent la **vitesse moyenne** (`… · MD5 vérifié ✓ · 10.4 Mo/s`).
 - **Vérification MD5** après chaque envoi : le MD5 est calculé pendant l'envoi et comparé à `md5sum` sur la cible. Si la cible n'a pas `md5sum`, l'envoi est signalé « non vérifié ».
+- **Noms interdits sous Windows** (`:`, `*`, `?`, `CON`, `aux.txt`, point final…) : à la récupération, le caractère gênant est remplacé par `_` et le message de fin indique combien de noms ont été adaptés. Deux noms qui ne diffèrent que par la casse (`A.txt`, `a.txt`) ne s'écrasent pas : le second devient `a~1.txt`.
 - Récupérer, renommer, nouveau dossier, supprimer (avec confirmation)
 
 - **Clic droit sur un fichier** — côté cible : Récupérer, Modifier sur le PC, Renommer (F2), Droits…, Copier le chemin, Supprimer (Suppr). Côté PC : Envoyer vers la cible, Ouvrir, Afficher dans l'explorateur, Copier le chemin.
@@ -107,6 +116,24 @@ Un mini-MobaXterm en Rust : un terminal SSH à droite, l'explorateur de fichiers
 
 Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent au shell (nano, readline…) : utilise alors **Ctrl+Maj+T / W / F**, qui marchent partout.
 
+## Sécurité et résilience
+
+**Rien ne se perd**
+- Un fichier, envoyé ou récupéré, est écrit à côté de sa destination puis renommé une fois complet (taille vérifiée). Coupure, annulation ou disque plein : l'ancien reste intact.
+- `sessions.toml` et `known_hosts` sont remplacés d'un coup. Un `sessions.toml` illisible est mis de côté (`sessions.illisible-….toml`) et signalé, jamais écrasé.
+- Fermer la fenêtre ou un onglet demande confirmation si un transfert est en cours ou si une modification n'est pas partie. Une modification enregistrée dans l'éditeur **après** la fermeture n'est pas envoyée.
+- Après une coupure, le transfert interrompu est signalé (il n'est pas repris tout seul). Si l'authentification est refusée pendant une reconnexion, Lucarne attend 3 min entre deux essais pour ne pas faire bloquer le compte.
+
+**La cible n'est pas crue sur parole**
+- Les noms et les archives qu'elle envoie ne peuvent pas faire écrire hors du dossier choisi sur le PC.
+- « Modifier sur le PC » n'exécute pas les scripts et programmes (`.js`, `.bat`, `.ps1`…) : ils s'ouvrent dans le Bloc-notes, sauf éditeur choisi dans les préférences.
+- Dans le terminal, seuls les liens `http(s)` et `mailto` s'ouvrent.
+- Clé d'hôte vérifiée à chaque connexion, relais compris.
+
+**Secrets**
+- Mots de passe en mémoire seulement, jamais dans un fichier ni sur une ligne de commande.
+- Les copies de travail (édition, glisser) sont dans le profil de l'utilisateur, effacées à la fermeture sauf modification non envoyée. Celles qui restent sont effacées à un démarrage suivant, après 30 jours.
+
 ## Fonctionnement
 
 | Partie | Technique |
@@ -116,8 +143,11 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 | Lister un dossier | petit script `sh` + `ls -ldn` sur un canal exec |
 | Envoyer | `cat > fichier.part && mv fichier.part fichier`, puis `md5sum` |
 | Récupérer | `cat fichier` |
+| Dossier de petits fichiers | `tar` dans un seul canal, dans les deux sens (`cat` en secours) |
+| Rebond | canal `direct-tcpip` de la connexion au relais |
 | Récupérer un dossier | `find` + `stat` (un seul appel, BusyBox compris) pour l'arborescence, puis `cat` de 4 fichiers à la fois |
 | Terminal local | PTY du système (ConPTY sous Windows), via `iced_term` |
+| Suivre le `cd` du terminal | après chaque Entrée, un petit script lit `/proc` : le shell est le processus de la même connexion SSH qui a un terminal, et son dossier est `/proc/<programme au premier plan>/cwd` |
 
 ## Compiler
 
@@ -181,16 +211,16 @@ cargo test                 # tout
 cargo test sudo            # seulement les tests dont le nom contient « sudo »
 ```
 
-128 tests, répartis en plusieurs groupes :
+171 tests, répartis en plusieurs groupes :
 
 | Où | Quoi | Combien |
 |---|---|---|
-| `src/remote.rs` (`mod tests`) | Chemins, protection des noms pour le shell, tailles, messages d'erreur, `known_hosts`, tri, droits valides, génération de clé. Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon. Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés | 27 |
+| `src/remote/` | Chemins, protection des noms pour le shell, tailles, messages d'erreur et de fin d'envoi, `known_hosts`, tri, droits valides, génération de clé, MD5 d'un fichier du PC, **noms adaptés à Windows** (collisions de casse comprises). Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon, **dossier du shell** (faux `/proc` : shell, programme au premier plan, connexion sans terminal). Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés. **Archives `tar`** : relecture à l'identique, archive coupée ou hostile, extraction sur la cible, noms hostiles ignorés, envoi coupé sans dégât | 40 |
 | `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
 | `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
-| `src/session.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs` | Sessions, anciens fichiers de config, fichiers du PC, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant) | 26 |
-| `src/main.rs`, `src/view.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, construction de la vue | 40 |
-| `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH**, **récupération d'un dossier entier en parallèle** (MD5 comparé, dossier vide recréé, lien ignoré), **dossier root refusé puis récupéré via sudo** | 19 |
+| `src/session.rs`, `src/sshconfig.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible** | 34 |
+| `src/app/tests.rs`, `src/view/`, `src/fit.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer** | 57 |
+| `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH**, **récupération d'un dossier entier en parallèle** (MD5 comparé, dossier vide recréé, lien ignoré), **dossier root refusé puis récupéré via sudo**, **envoi de plusieurs éléments en un lot** (MD5 de chaque fichier, `md5sum` distant), **dossier du shell suivi** (`cd`, programme au premier plan), **connexion par un relais**, **300 petits fichiers par `tar`** dans les deux sens, **24 transferts annulés** sans dégât | 24 |
 
 Les tests d'intégration ont besoin d'une cible de test. Le script la monte en local (Debian/Ubuntu, en root : conteneur ou VM jetable) :
 
@@ -220,16 +250,26 @@ Ce test crée un dossier de test, envoie un fichier de 3 Mo (avec contrôle MD5)
 - `ClearAll` (écran + historique), `Paste` (avec « bracketed paste ») et `selection_text()` ;
 - le redimensionnement forcé quand le terminal est remplacé au même endroit (reconnexion).
 
+## Organisation du code
+
+| Dossier / fichier | Rôle |
+|---|---|
+| `src/remote/` | Connexion SSH et opérations sur la cible : `mod.rs` (connexion, listage, écritures, sudo), `transfer.rs` (envois, récupérations, MD5), `archive.rs` (dossiers par `tar`), `cwd.rs` (dossier du shell), `hosts.rs` (`known_hosts`), `keys.rs` (assistant clé) |
+| `src/local.rs`, `session.rs`, `sshconfig.rs`, `snippets.rs`, `monitor.rs`, `history.rs`, `log.rs`, `rate.rs` | Fichiers du PC, sessions et préférences, import OpenSSH, commandes favorites, performances, historique, journal, débit |
+| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `prefs`) ; `state.rs` et `msg.rs` définissent les types |
+| `src/view/` | Affichage, un fichier par zone : barre latérale, terminal, fichiers, fiche, préférences, commandes, historique, performances |
+| `src/style.rs`, `src/fit.rs` | Thèmes et icônes, noms coupés avec « … » |
+
+Les modules `remote`, `local`, etc. forment la bibliothèque `lucarne`, testable sans fenêtre ; `app` et `view` forment l'exécutable.
+
 ## Style
 
 Thèmes sombre et clair maison (`src/style.rs`, palettes `DARK` et `LIGHT`) : une seule couleur d'accent, bordures d'un pixel, icônes au trait. Polices intégrées, toutes sous licence libre : Inter (OFL), JetBrains Mono (OFL), Lucide (ISC).
 
 ## Limites / suite possible
 
-- Le glisser vers l'explorateur utilise la crate `drag` sous Windows et macOS. Il n'a pas pu être testé ici : à valider sur ton PC.
+- Le glisser vers l'explorateur utilise la crate `drag` sous Windows (validé) et macOS (jamais testé).
 - Les transferts parallèles partagent une seule connexion SSH, donc un seul processus `sshd` côté cible : sur un gros fichier unique, le débit reste limité par le chiffrement sur un cœur de la cible. Plusieurs connexions en parallèle seraient la piste suivante.
-- Plusieurs fichiers sélectionnés au premier niveau (« Envoyer (n) ») partent encore l'un après l'autre. Seul le contenu d'un dossier part en parallèle.
-- Un nom de fichier de la cible interdit sous Windows (`:`, `*`, `?`…) arrête la récupération du dossier, avec le nom en cause dans le message.
-- Édition : si le fichier est modifié sur la cible pendant que tu l'édites, ta version l'écrase (pas de détection de conflit).
-- Le panneau ne suit pas encore le `cd` du terminal (piste : OSC 7 dans le prompt de la cible).
+- Le suivi du `cd` a besoin de `/proc` sur la cible (Linux, BusyBox compris). Dans un `su` ou un `sudo -s`, le shell appartient à root : son dossier ne peut être lu que s'il est lisible par l'utilisateur de connexion, sinon le panneau ne bouge pas.
+- Un seul relais par session (pas de chaîne de rebonds).
 - Port série non géré.

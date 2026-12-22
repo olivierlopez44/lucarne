@@ -1,0 +1,249 @@
+//! Fiche d'une session.
+
+use super::*;
+use iced::widget::{Space, button, column, container, pick_list, row, scrollable, text, text_input};
+
+pub(super) fn view_editor<'a>(s: &'a Session, groups: Vec<String>, sessions: &'a [Session], ka: &'a KeyAssist, is_new: bool) -> Element<'a, Msg> {
+    let e = |m: fn(String) -> Ed| move |v: String| Msg::Editor(m(v));
+
+    let field = |label: &'static str, input: Element<'static, Msg>| -> Element<'static, Msg> {
+        column![text(label).size(11.5).font(st::UI_MEDIUM).color(st::c().muted), input].spacing(6).into()
+    };
+    let input = |ph: &str, v: &str, m: fn(String) -> Ed| text_input(ph, v).on_input(e(m)).size(13).padding([8, 10]).style(st::input);
+
+    let auth = container(
+        row![
+            button(row![icon(ic::KEY).size(13), text("Clé SSH").size(12.5)].spacing(6))
+                .style(st::segment(s.auth == AuthMethod::Key))
+                .padding([5, 12])
+                .on_press(Msg::Editor(Ed::Auth(AuthMethod::Key))),
+            button(row![icon(ic::LOCK).size(13), text("Mot de passe").size(12.5)].spacing(6))
+                .style(st::segment(s.auth == AuthMethod::Password))
+                .padding([5, 12])
+                .on_press(Msg::Editor(Ed::Auth(AuthMethod::Password))),
+        ]
+        .spacing(2),
+    )
+    .padding(3)
+    .style(st::segment_box);
+
+    let port_str = if s.port == 0 { String::new() } else { s.port.to_string() };
+
+    // Groupes existants proposés en un clic.
+    let mut chips = row![].spacing(6);
+    for g in groups.into_iter().filter(|g| g != s.group.trim()).take(6) {
+        chips = chips.push(
+            button(text(g.clone()).size(11.5)).style(st::outline).padding([3, 9]).on_press(Msg::Editor(Ed::Group(g))),
+        );
+    }
+
+    let mut form = column![
+        row![
+            column![
+                text(if is_new { "Nouvelle session" } else { "Modifier la session" })
+                    .size(18)
+                    .font(st::UI_SEMI),
+                text("Connexion SSH vers une cible").size(12.5).color(st::c().muted),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            hint(
+                button(text("Importer ~/.ssh/config").size(12)).style(st::outline).padding([6, 10]).on_press_maybe(is_new.then_some(Msg::ImportSsh)),
+                "Ajouter une session par machine de ton fichier OpenSSH, relais compris",
+            ),
+            hint(
+                button(icon(ic::STAR).size(16).color(if s.favorite { st::c().star } else { st::c().faint }))
+                    .style(st::ghost)
+                    .padding(8)
+                    .on_press(Msg::Editor(Ed::Favorite(!s.favorite))),
+                if s.favorite { "Retirer des favoris" } else { "Ajouter aux favoris" },
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        row![
+            container(field("Nom", input("ex. Passerelle — labo", &s.name, Ed::Name).into())).width(Length::Fill),
+            container(field("Groupe", input("ex. Labo", &s.group, Ed::Group).into())).width(170),
+        ]
+        .spacing(10),
+    ]
+    .spacing(16);
+
+    form = form.push(chips);
+    form = form
+        .push(
+            row![
+                container(field("Hôte", input("192.168.1.50", &s.host, Ed::Host).font(st::MONO).into())).width(Length::Fill),
+                container(field("Port", input("22", &port_str, Ed::Port).font(st::MONO).into())).width(90),
+            ]
+            .spacing(10),
+        )
+        .push(field("Utilisateur", input("root", &s.user, Ed::User).font(st::MONO).into()))
+        .push(field("Authentification", auth.into()));
+
+    // Relais : une autre session, elle-même jointe en direct.
+    let mut relays = vec![Relay { id: None, label: "Aucun (connexion directe)".into() }];
+    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none()).map(|r| Relay { id: Some(r.id), label: r.label() }));
+    if relays.len() > 1 || s.jump.is_some() {
+        let chosen = relays.iter().find(|r| r.id == s.jump).cloned();
+        form = form.push(field(
+            "Passer par un relais (ProxyJump)",
+            pick_list(relays, chosen, |r: Relay| Msg::Editor(Ed::Jump(r.id)))
+                .placeholder("Relais introuvable ou inutilisable")
+                .text_size(13)
+                .padding([8, 10])
+                .width(Length::Fill)
+                .into(),
+        ));
+    }
+
+    if s.auth == AuthMethod::Key {
+        form = form.push(field(
+            "Clé privée",
+            row![
+                input("~/.ssh/id_ed25519", &s.key_path, Ed::KeyPath).font(st::MONO).size(12),
+                button(text("Parcourir").size(12.5)).style(st::outline).padding([8, 12]).on_press(Msg::Editor(Ed::BrowseKey)),
+            ]
+            .spacing(8)
+            .into(),
+        ));
+    }
+    // Assistant : créer une clé et l'installer sur la cible, pour ne plus taper de mot de passe.
+    {
+        let target = if s.key_path.trim().is_empty() { "~/.ssh/lucarne_ed25519 (nouvelle clé)".to_string() } else { s.key_path.clone() };
+        let mut card = column![
+            row![icon(ic::SPARKLES).size(14).color(st::c().accent), text("Ne plus taper de mot de passe").size(12.5).font(st::UI_MEDIUM)]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            text(if s.host.trim().is_empty() {
+                format!("Renseigne l'hôte, puis Lucarne installe la clé {target} sur la cible avec ton mot de passe, une seule fois.")
+            } else {
+                format!("Lucarne installe la clé {target} sur {}@{}, avec ton mot de passe, une seule fois.", s.user, s.host)
+            })
+            .size(11.5)
+            .color(st::c().muted),
+            row![
+                text_input("Mot de passe de la cible", &ka.password)
+                    .secure(true)
+                    .on_input(Msg::KeyAssistPw)
+                    .on_submit(Msg::KeyAssistRun)
+                    .size(12.5)
+                    .padding([7, 10])
+                    .style(st::input),
+                button(text(if ka.busy { "Installation…" } else { "Créer et installer" }).size(12.5))
+                    .style(st::primary)
+                    .padding([7, 12])
+                    .on_press_maybe((!ka.busy && !ka.password.is_empty() && !s.host.trim().is_empty()).then_some(Msg::KeyAssistRun)),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8);
+        match &ka.result {
+            Some(Ok(p)) => {
+                card = card.push(text(format!("✓ Clé installée et vérifiée : {p}. La session utilisera désormais cette clé.")).size(11.5).color(st::c().success))
+            }
+            Some(Err(e)) => card = card.push(text(format!("Erreur : {e}")).size(11.5).color(st::c().danger)),
+            None => {}
+        }
+        form = form.push(container(card).padding(12).width(Length::Fill).style(st::notice(st::c().accent)));
+    }
+
+    form = form
+        .push(
+            row![
+                container(field(
+                    "Dossier de départ — cible",
+                    input("vide = dossier personnel", &s.start_dir, Ed::StartDir).font(st::MONO).size(12).into(),
+                ))
+                .width(Length::Fill),
+                container(field(
+                    "Dossier de départ — PC",
+                    row![
+                        input("vide = Téléchargements", &s.local_dir, Ed::LocalDir).font(st::MONO).size(12),
+                        button(icon(ic::FOLDER_OPEN).size(14)).style(st::outline).padding([8, 10]).on_press(Msg::Editor(Ed::BrowseLocalDir)),
+                    ]
+                    .spacing(6)
+                    .into(),
+                ))
+                .width(Length::Fill),
+            ]
+            .spacing(10),
+        )
+        .push(option(
+            s.remember_dirs,
+            "Reprendre les derniers dossiers utilisés",
+            "Sinon, on repart toujours des dossiers ci-dessus.",
+            Ed::Remember(!s.remember_dirs),
+        ))
+        .push(option(
+            s.follow_cd,
+            "Le panneau de fichiers suit le terminal",
+            "Après un cd dans le terminal, le panneau de la cible va dans le même dossier.",
+            Ed::FollowCd(!s.follow_cd),
+        ))
+        .push(option(
+            s.use_sudo,
+            "Écrire les fichiers via sudo",
+            "Pour un compte non root : envoi dans /tmp puis déplacement en root. Sinon, l'appli te le proposera au premier refus.",
+            Ed::UseSudo(!s.use_sudo),
+        ))
+        .push(Space::new().height(4))
+        .push(
+            row![
+                text("Mots de passe jamais enregistrés").size(11).color(st::c().faint).width(Length::Fill),
+                button(text("Annuler").size(13)).style(st::outline).padding([8, 14]).on_press(Msg::Editor(Ed::Cancel)),
+                button(text("Enregistrer").size(13))
+                    .style(st::primary)
+                    .padding([8, 16])
+                    .on_press_maybe((!s.host.trim().is_empty() && s.port != 0).then_some(Msg::Editor(Ed::Save))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+    // Fiche longue (assistant clé, sudo…) : on la fait défiler plutôt que de l'écraser.
+    container(
+        scrollable(
+            container(container(form).padding(28).max_width(620).style(st::card))
+                .center_x(Length::Fill)
+                .padding(Padding { top: 40.0, bottom: 40.0, ..Padding::ZERO }),
+        )
+        .direction(thin_scroll())
+        .height(Length::Fill),
+    )
+    .height(Length::Fill)
+    .style(st::bg(st::c().bg))
+    .into()
+}
+
+/// Choix de la session relais.
+#[derive(Clone, PartialEq)]
+struct Relay {
+    id: Option<u64>,
+    label: String,
+}
+
+impl std::fmt::Display for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Case à cocher de la fiche, avec une explication sous le libellé.
+fn option<'a>(on: bool, label: &'a str, detail: &'a str, ed: Ed) -> Element<'a, Msg> {
+    button(
+        row![
+            container(icon(if on { ic::CHECK } else { ' ' }).size(11).color(st::c().bg))
+                .center_x(16)
+                .center_y(16)
+                .style(st::bg(if on { st::c().accent } else { st::c().border_strong })),
+            column![text(label).size(12.5), text(detail).size(11).color(st::c().faint)].spacing(2),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .style(st::ghost)
+    .padding([4, 2])
+    .on_press(Msg::Editor(ed))
+    .into()
+}

@@ -96,6 +96,124 @@ fn default_shell() -> (String, Vec<String>) {
     (sh.unwrap_or_else(|| "/bin/sh".into()), vec![])
 }
 
+/// Nom à donner sur ce PC à un fichier de la cible. Sous Windows, voir
+/// [`windows_name`] ; ailleurs, tout nom de la cible est valable tel quel.
+pub fn local_name(name: &str) -> String {
+    if cfg!(windows) { windows_name(name) } else { name.to_string() }
+}
+
+/// Nom accepté par Windows : les caractères interdits (`< > : " / \ | ? *`
+/// et les caractères de contrôle) deviennent `_`, comme un point ou une
+/// espace final, et les noms réservés (`CON`, `NUL`, `COM1`… avec ou sans
+/// extension) prennent un `_` (`con.txt` → `con_.txt`).
+pub fn windows_name(name: &str) -> String {
+    let mut s: String = name.chars().map(|c| if c < ' ' || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    if s.ends_with(['.', ' ']) {
+        s.pop();
+        s.push('_');
+    }
+    let stem_len = s.find('.').unwrap_or(s.len());
+    let stem = s[..stem_len].to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit() && stem.as_bytes()[3] != b'0');
+    if reserved {
+        s.insert(stem_len, '_');
+    }
+    if s.is_empty() { "_".into() } else { s }
+}
+
+/// Fichier écrit à côté de sa destination puis renommé : tant que
+/// [`PartFile::commit`] n'a pas réussi, l'ancien contenu reste en place.
+/// Abandonné (erreur, annulation), le fichier provisoire est supprimé.
+pub struct PartFile {
+    dest: PathBuf,
+    pub part: PathBuf,
+}
+
+impl PartFile {
+    pub fn new(dest: &std::path::Path) -> Self {
+        // Lien symbolique : on remplace le fichier visé, pas le lien.
+        let dest = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
+        let mut part = dest.clone().into_os_string();
+        part.push(".lucarne-part");
+        Self { dest, part: part.into() }
+    }
+
+    pub fn commit(self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let Ok(m) = std::fs::metadata(&self.dest) {
+            std::fs::set_permissions(&self.part, m.permissions())?;
+        }
+        std::fs::rename(&self.part, &self.dest)
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.part); // déjà renommé : sans effet
+    }
+}
+
+/// Remplace le contenu d'un fichier d'un coup : une coupure ne laisse jamais
+/// un fichier à moitié écrit.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let p = PartFile::new(path);
+    let mut f = std::fs::File::create(&p.part)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    drop(f);
+    p.commit()
+}
+
+fn work_base() -> PathBuf {
+    match std::env::var_os("LUCARNE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => directories::ProjectDirs::from("", "", "lucarne").map_or_else(std::env::temp_dir, |d| d.cache_dir().to_path_buf()),
+    }
+    .join("travail")
+}
+
+/// Dossier des copies de travail (édition, glisser vers l'explorateur), propre
+/// à cette instance : deux Lucarne ouverts ne mélangent pas leurs fichiers.
+/// Dans le profil de l'utilisateur et non dans `/tmp`, que tous partagent.
+pub fn work_dir() -> std::io::Result<PathBuf> {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        work_base().join(format!("{}-{t}", std::process::id()))
+    });
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(dir.clone())
+}
+
+/// Supprime les copies de travail laissées il y a plus de 30 jours.
+pub fn clean_old_work() {
+    clean_older(&work_base(), std::time::Duration::from_secs(30 * 24 * 3600));
+}
+
+fn clean_older(base: &std::path::Path, age: std::time::Duration) {
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > age);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Vrai si ouvrir ce fichier l'exécuterait : un fichier venu de la cible ne
+/// doit jamais se lancer sur le PC.
+pub fn runs_when_opened(path: &std::path::Path) -> bool {
+    const EXTS: &[&str] = &[
+        "exe", "com", "bat", "cmd", "msi", "msp", "scr", "pif", "cpl", "msc", "jar", "js", "jse", "vbs", "vbe", "wsf", "wsh", "hta", "ps1",
+        "psm1", "reg", "lnk", "url", "inf", "scf", "gadget", "application", "appref-ms", "chm", "py", "pyw", "pyz", "pl", "rb", "sh", "desktop",
+        "command", "appimage", "settingcontent-ms", "library-ms", "search-ms", "msix", "appx", "ahk",
+    ];
+    path.extension().is_some_and(|e| EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
 /// Nom court d'un shell pour l'affichage (« pwsh », « bash », « cmd »).
 pub fn shell_name(program: &str) -> String {
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -105,6 +223,32 @@ pub fn shell_name(program: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ecriture_atomique_et_abandon() {
+        let d = std::env::temp_dir().join(format!("lucarne-part-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.txt");
+        write_atomic(&f, b"un").unwrap();
+        write_atomic(&f, b"deux").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"deux");
+        // Abandon en cours de route : l'ancien contenu reste, sans reliquat.
+        let p = PartFile::new(&f);
+        std::fs::write(&p.part, b"moit").unwrap();
+        drop(p);
+        assert_eq!(std::fs::read(&f).unwrap(), b"deux");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        clean_older(&d, std::time::Duration::from_secs(3600));
+        assert!(f.exists(), "récent : gardé");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn fichiers_qui_s_executeraient() {
+        let runs = |n: &str| runs_when_opened(std::path::Path::new(n));
+        assert!(runs("app.js") && runs("SETUP.EXE") && runs("x.conf.bat") && runs("start.sh"));
+        assert!(!runs("app.conf") && !runs("Makefile") && !runs("notes.txt"));
+    }
 
     #[test]
     fn choix_du_shell_local() {
@@ -142,6 +286,30 @@ mod tests {
     async fn dossier_absent() {
         let err = list(PathBuf::from("/n/existe/pas")).await.unwrap_err();
         assert!(err.contains("/n/existe/pas"), "le message cite le dossier : {err}");
+    }
+
+    #[test]
+    fn noms_acceptes_par_windows() {
+        for (cible, pc) in [
+            ("a:b.txt", "a_b.txt"),
+            ("quoi?*.log", "quoi__.log"),
+            ("x<y>|\"z\\w", "x_y___z_w"),
+            ("tab\there", "tab_here"),
+            ("fin.", "fin_"),
+            ("fin ", "fin_"),
+            ("CON", "CON_"),
+            ("con.txt", "con_.txt"),
+            ("com1", "com1_"),
+            ("LPT9.tar.gz", "LPT9_.tar.gz"),
+            ("COM0", "COM0"),
+            ("console", "console"),
+            ("normal.c", "normal.c"),
+            (".cache", ".cache"),
+        ] {
+            assert_eq!(windows_name(cible), pc, "{cible}");
+        }
+        #[cfg(not(windows))]
+        assert_eq!(local_name("a:b"), "a:b", "rien à changer hors Windows");
     }
 
     #[test]

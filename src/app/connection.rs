@@ -1,0 +1,183 @@
+//! Connexion SSH d'un onglet : authentification, clé d'hôte, coupure et reconnexion.
+
+use super::*;
+
+/// Pause après un refus d'authentification pendant une reconnexion.
+const AUTH_RETRY: Duration = Duration::from_secs(180);
+
+/// Paramètres de connexion d'une session, avec son mot de passe ou sa phrase de passe.
+pub(super) fn session_params(s: &Session, secret: String, via: Option<ConnectParams>) -> ConnectParams {
+    let auth = match s.auth {
+        AuthMethod::Password => Auth::Password(secret),
+        AuthMethod::Key => Auth::Key {
+            path: s.key_path.trim().to_string(),
+            passphrase: (!secret.is_empty()).then_some(secret),
+        },
+    };
+    ConnectParams { host: s.host.trim().to_string(), port: s.port, user: s.user.trim().to_string(), auth, via: via.map(Box::new) }
+}
+
+fn params(tab: &Tab) -> ConnectParams {
+    let pick = |typed: &String, mem: &String| if typed.is_empty() { mem.clone() } else { typed.clone() };
+    let relay = tab.relay.iter().flatten().next();
+    let via = relay.map(|r| session_params(r, pick(&tab.files.relay_secret, &tab.relay_mem), None));
+    session_params(&tab.session, pick(&tab.files.secret, &tab.secret_mem), via)
+}
+
+pub(super) fn begin_connect(tab: &mut Tab) -> Task<Msg> {
+    if tab.session.auth == AuthMethod::Key && tab.session.key_path.trim().is_empty() {
+        tab.files.conn = Conn::Failed("Aucune clé privée dans la session".to_string().into());
+        return Task::none();
+    }
+    if let Err(e) = &tab.relay {
+        tab.files.conn = Conn::Failed(e.clone().into());
+        return Task::none();
+    }
+    tab.files.conn = Conn::Connecting;
+    let id = tab.id;
+    Task::perform(remote::connect(params(tab)), move |r| Msg::Connected(id, r))
+}
+
+fn reconnect(tab: &Tab) -> Task<Msg> {
+    let id = tab.id;
+    Task::perform(remote::connect(params(tab)), move |r| Msg::Connected(id, r))
+}
+
+pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
+    if matches!(tab.files.conn, Conn::Ready(_)) {
+        tab.files.conn = Conn::Lost {
+            attempts: 0,
+            last_try: Instant::now().checked_sub(RETRY_EVERY).unwrap_or_else(Instant::now),
+            in_flight: false,
+            last_error: why.to_string(),
+        };
+        if tab.files.transfer.take().is_some() || !tab.files.queue.is_empty() {
+            tab.files.status = "Erreur : transfert interrompu par la coupure, à relancer après la reconnexion".into();
+        }
+        tab.files.transfer_task = None;
+        tab.files.queue.clear();
+        tab.files.current_upload.clear();
+        tab.files.current_download = None;
+        tab.files.drag_out = None;
+        tab.menu = None;
+    }
+}
+
+impl App {
+    /// Connexion, clé d'hôte, surveillance et reconnexion.
+    pub(super) fn update_connection(&mut self, msg: Msg) -> Task<Msg> {
+        match msg {
+            Msg::Secret(s) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.secret = s;
+                }
+            }
+            Msg::RelaySecret(s) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.relay_secret = s;
+                }
+            }
+            Msg::ConnectFiles => {
+                if let Some(t) = self.active_tab() {
+                    if !t.files.secret.is_empty() {
+                        t.secret_mem = t.files.secret.clone();
+                    }
+                    if !t.files.relay_secret.is_empty() {
+                        t.relay_mem = t.files.relay_secret.clone();
+                    }
+                    return begin_connect(t);
+                }
+            }
+            Msg::Connected(id, res) => {
+                let Some(i) = self.tab_index(id) else { return Task::none() };
+                let tab = &mut self.tabs[i];
+                tab.files.secret.clear();
+                tab.files.relay_secret.clear();
+                match res {
+                    Ok(r) => {
+                        let was_lost = matches!(tab.files.conn, Conn::Lost { .. });
+                        tab.files.conn = Conn::Ready(r);
+                        tab.mon.reset();
+                        if was_lost {
+                            tab.files.status = "Reconnecté".into();
+                        }
+                        let dir = if tab.files.cwd.is_empty() {
+                            tab.files.path_input.clone()
+                        } else {
+                            tab.files.cwd.clone()
+                        };
+                        return Task::batch([open_shell(tab), list(tab, dir)]);
+                    }
+                    Err(e) => {
+                        let host_key_issue = !matches!(e, ConnectError::Other(_));
+                        match &mut tab.files.conn {
+                            // Pendant une reconnexion, on continue d'essayer,
+                            // sauf si la clé d'hôte a changé (reflash) : on demande.
+                            Conn::Lost { in_flight, last_error, last_try, .. } if !host_key_issue => {
+                                *in_flight = false;
+                                *last_error = e.message();
+                                // Mot de passe changé, ou cible pas encore prête : insister
+                                // toutes les 2 s bloquerait le compte ou notre adresse.
+                                if last_error.contains(remote::AUTH_REFUSED) {
+                                    *last_try = Instant::now() + AUTH_RETRY;
+                                    last_error.push_str(" · nouvel essai dans 3 min");
+                                }
+                            }
+                            _ => tab.files.conn = Conn::Failed(e),
+                        }
+                    }
+                }
+            }
+            Msg::TrustHost | Msg::ReplaceHostKey => {
+                if let Some(t) = self.active_tab() {
+                    let res = match &t.files.conn {
+                        Conn::Failed(ConnectError::UnknownHost { host, port, key, .. }) => {
+                            remote::trust_host(host, *port, key)
+                        }
+                        Conn::Failed(ConnectError::KeyChanged { host, port, key, line, .. }) => {
+                            remote::replace_host_key(host, *port, key, *line)
+                        }
+                        _ => return Task::none(),
+                    };
+                    match res {
+                        Ok(()) => return begin_connect(t),
+                        Err(e) => t.files.status = format!("Erreur : known_hosts : {e}"),
+                    }
+                }
+            }
+            Msg::Tick => {
+                let mut tasks = vec![];
+                for tab in &mut self.tabs {
+                    // Coupure détectée par le keepalive (cible qui redémarre…).
+                    if tab.files.remote().is_some_and(|r| r.is_closed()) {
+                        mark_lost(tab, "connexion interrompue");
+                    }
+                    // Fichiers en édition : renvoi dès qu'ils changent sur le PC.
+                    tasks.extend(poll_edits(tab));
+                    if let Conn::Lost { attempts, last_try, in_flight, .. } = &mut tab.files.conn
+                        && !*in_flight && last_try.elapsed() >= RETRY_EVERY {
+                            *attempts += 1;
+                            *last_try = Instant::now();
+                            *in_flight = true;
+                            tasks.push(reconnect(tab));
+                        }
+                }
+                return Task::batch(tasks);
+            }
+            Msg::ReconnectNow => {
+                if let Some(t) = self.active_tab()
+                    && let Conn::Lost { last_try, .. } = &mut t.files.conn {
+                        *last_try = Instant::now().checked_sub(RETRY_EVERY).unwrap_or_else(Instant::now);
+                    }
+                return self.update(Msg::Tick);
+            }
+            Msg::StopReconnect => {
+                if let Some(t) = self.active_tab() {
+                    t.files.conn = Conn::Failed(ConnectError::Other("Reconnexion arrêtée".into()));
+                }
+            }
+            other => unreachable!("message routé ailleurs : {other:?}"),
+        }
+        Task::none()
+    }
+}

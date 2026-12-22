@@ -1,6 +1,6 @@
 [package]
 name = "lucarne"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Terminal SSH et explorateur de fichiers pour cibles embarquées sans SFTP"
 
@@ -41,6 +41,7 @@ russh = { version = "0.66", default-features = false, features = ["flate2", "rin
 serde = { version = "1.0.230", features = ["derive"] }
 ttf-parser = "0.25"
 serde_json = "1.0.157"
+tar = { version = "0.4.47", default-features = false }
 tokio = { version = "1.54.2", features = ["full"] }
 toml = "1.2.3"
 

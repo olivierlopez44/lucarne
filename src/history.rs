@@ -41,7 +41,7 @@ pub fn path() -> Option<PathBuf> {
 
 /// Les `max` derniers éléments, du plus récent au plus ancien.
 pub fn load_from(file: &Path, max: usize) -> Vec<Item> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let text = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
     let mut v: Vec<Item> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     v.reverse();
     v.truncate(max);

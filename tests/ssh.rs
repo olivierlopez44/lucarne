@@ -46,7 +46,7 @@ fn env() -> Option<Env> {
 
 impl Env {
     fn params(&self, user: &str, port: u16, auth: Auth) -> ConnectParams {
-        ConnectParams { host: self.host.clone(), port, user: user.into(), auth }
+        ConnectParams { host: self.host.clone(), port, user: user.into(), auth, via: None }
     }
     fn key(&self) -> Auth {
         Auth::Key { path: self.key.clone(), passphrase: None }
@@ -155,6 +155,31 @@ async fn coupure_detectee() {
     panic!("la coupure aurait dû être détectée en moins de 10 s");
 }
 
+/// La cible sert ici de relais vers elle-même (compte admin → compte normal).
+#[tokio::test]
+async fn connexion_par_un_relais() {
+    let Some(e) = env() else { return };
+    let via = |p: ConnectParams, relay: ConnectParams| ConnectParams { via: Some(Box::new(relay)), ..p };
+    let user = || e.params(&e.user, e.port, e.key());
+    let admin = |auth| e.params(&e.admin, e.port, auth);
+
+    let r = remote::connect(via(user(), admin(e.key()))).await.expect("connexion par le relais");
+    assert_eq!(sh(&r, "id -un").await, e.user);
+    let l = local_dir("jump");
+    std::fs::write(l.join("a.bin"), vec![7u8; 1_000_000]).unwrap();
+    let d = scratch(&r, "jump").await;
+    let m = ok(finish(remote::upload(r.clone(), l.join("a.bin"), d, Sudo::default())).await);
+    assert!(m.contains("MD5 vérifié ✓"), "{m}");
+
+    // Les erreurs disent quelle machine est en cause.
+    let bad = remote::connect(via(user(), admin(Auth::Password("faux".into())))).await;
+    assert!(matches!(bad, Err(ConnectError::Other(ref m)) if m.starts_with("Relais ") && m.contains("refusée")), "{bad:?}");
+    let closed = remote::connect(via(e.params(&e.user, 1, e.key()), admin(e.key()))).await;
+    assert!(matches!(closed, Err(ConnectError::Other(ref m)) if m.contains("n'arrive pas à joindre")), "{closed:?}");
+    let unknown = remote::connect(via(user(), e.params(&e.user, e.port_unknown, e.key()))).await;
+    assert!(matches!(unknown, Err(ConnectError::UnknownHost { port, .. }) if port == e.port_unknown), "{unknown:?}");
+}
+
 // ---------------------------------------------------------------- terminal
 
 #[tokio::test]
@@ -173,6 +198,38 @@ async fn shell_interactif_et_taille() {
     }
     input.send(RemoteInput::Data(b"exit\n".to_vec())).unwrap();
     while output.recv().await.is_some() {}
+}
+
+#[tokio::test]
+async fn dossier_du_shell_suivi() {
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let (input, mut output) = r.open_shell().await.unwrap();
+    // Vide la sortie du shell en tâche de fond (sinon le canal se remplit).
+    let drain = tokio::spawn(async move { while output.recv().await.is_some() {} });
+    let wait_for = |want: String| {
+        let r = r.clone();
+        async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let got = r.shell_cwd().await;
+                if got.as_deref() == Some(want.as_str()) {
+                    return;
+                }
+                assert!(tokio::time::Instant::now() < deadline, "attendu {want}, obtenu {got:?}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    };
+    wait_for(format!("/home/{}", e.user)).await;
+    let d = scratch(&r, "cwd").await;
+    input.send(RemoteInput::Data(format!("cd {d}\n").into_bytes())).unwrap();
+    wait_for(d.clone()).await;
+    // Programme au premier plan : c'est son dossier qui compte.
+    input.send(RemoteInput::Data(b"cd /tmp && sleep 3\n".to_vec())).unwrap();
+    wait_for("/tmp".into()).await;
+    input.send(RemoteInput::Data(b"exit\n".to_vec())).unwrap();
+    let _ = drain.await;
 }
 
 // ---------------------------------------------------------------- fichiers
@@ -207,6 +264,99 @@ async fn envoi_md5_recuperation_identique() {
     let back = l.join("retour.bin");
     ok(finish(remote::download(r.clone(), format!("{d}/firmware l'eau.bin"), data.len() as u64, back.clone(), Sudo::default())).await);
     assert_eq!(std::fs::read(back).unwrap(), data, "octets identiques");
+}
+
+#[tokio::test]
+async fn envoi_de_plusieurs_elements_en_un_lot() {
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let d = scratch(&r, "batch").await;
+    let l = local_dir("batch");
+    std::fs::create_dir_all(l.join("rep")).unwrap();
+    std::fs::write(l.join("rep/c.txt"), "C").unwrap();
+    let mut locals = vec![l.join("rep")];
+    for i in 0..6 {
+        let f = l.join(format!("f{i}.txt"));
+        std::fs::write(&f, format!("contenu {i}")).unwrap();
+        locals.push(f);
+    }
+    let mut s = Box::pin(remote::upload_many(r.clone(), locals, d.clone(), Sudo::default()));
+    let (mut hashed, mut last) = (vec![], None);
+    while let Some(t) = s.next().await {
+        match t {
+            Transfer::Hashed(p, md5) => hashed.push((p, md5)),
+            Transfer::Progress { .. } => {}
+            other => last = Some(other),
+        }
+    }
+    let m = ok(last.unwrap());
+    assert!(m.starts_with("7 éléments envoyés (7 fichiers") && m.contains("MD5 vérifié ✓"), "{m}");
+    assert_eq!(sh(&r, &format!("cat {d}/f5.txt {d}/rep/c.txt")).await, "contenu 5C");
+    let (_, md5) = hashed.iter().find(|(p, _)| p.ends_with("f0.txt")).expect("MD5 de f0.txt");
+    assert_eq!(md5, &remote::md5_file(&l.join("f0.txt")).unwrap());
+    assert_eq!(r.md5(&format!("{d}/f0.txt"), &Sudo::default()).await.as_ref(), Some(md5));
+    assert_eq!(r.md5(&format!("{d}/absent"), &Sudo::default()).await, None);
+}
+
+/// Transferts annulés en route, plus de fois que sshd n'accepte de canaux :
+/// l'original reste entier, rien ne traîne, la connexion sert toujours.
+#[tokio::test]
+async fn annulation_ne_casse_rien() {
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let d = scratch(&r, "cancel").await;
+    let l = local_dir("cancel");
+    std::fs::write(l.join("gros.bin"), vec![5u8; 20_000_000]).unwrap();
+    sh(&r, &format!("printf original > {d}/gros.bin")).await;
+    for _ in 0..12 {
+        let mut s = Box::pin(remote::upload(r.clone(), l.join("gros.bin"), d.clone(), Sudo::default()));
+        assert!(matches!(s.next().await, Some(Transfer::Progress { .. })));
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(sh(&r, &format!("cat {d}/gros.bin; ls -A {d}")).await, "originalgros.bin");
+
+    // Récupération annulée : l'ancien fichier du PC reste, sans reliquat.
+    ok(finish(remote::upload(r.clone(), l.join("gros.bin"), d.clone(), Sudo::default())).await);
+    let back = local_dir("cancel-back");
+    std::fs::write(back.join("gros.bin"), "ancien").unwrap();
+    for _ in 0..12 {
+        let mut s = Box::pin(remote::download(r.clone(), format!("{d}/gros.bin"), 20_000_000, back.join("gros.bin"), Sudo::default()));
+        assert!(matches!(s.next().await, Some(Transfer::Progress { .. })));
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(std::fs::read_to_string(back.join("gros.bin")).unwrap(), "ancien");
+    ok(finish(remote::download(r.clone(), format!("{d}/gros.bin"), 20_000_000, back.join("gros.bin"), Sudo::default())).await);
+    assert_eq!(std::fs::metadata(back.join("gros.bin")).unwrap().len(), 20_000_000);
+}
+
+/// Beaucoup de petits fichiers : le dossier passe par `tar`, dans les deux sens.
+#[tokio::test]
+async fn dossier_de_petits_fichiers_par_tar() {
+    let Some(e) = env() else { return };
+    let r = e.as_user().await;
+    let d = scratch(&r, "tar").await;
+    let l = local_dir("tar");
+    std::fs::create_dir_all(l.join("projet/sous l'eau/vide")).unwrap();
+    for i in 0..300 {
+        std::fs::write(l.join(format!("projet/sous l'eau/f{i}.txt")), format!("contenu {i}").repeat(i)).unwrap();
+    }
+    for _ in 0..2 {
+        // 2ᵉ passage : par-dessus l'existant, droits gardés.
+        let m = ok(finish(remote::upload(r.clone(), l.join("projet"), d.clone(), Sudo::default())).await);
+        assert!(m.contains("300 fichiers") && m.contains("MD5 vérifié ✓"), "{m}");
+        sh(&r, &format!("chmod 750 \"{d}/projet/sous l'eau/f1.txt\"")).await;
+    }
+    assert_eq!(sh(&r, &format!("cd {d} && ls -A && stat -c %a \"projet/sous l'eau/f1.txt\"")).await, "projet\n750");
+
+    let back = l.join("retour");
+    let item = remote::Fetch { remote: format!("{d}/projet"), local: back.clone(), size: 0, is_dir: true };
+    let m = ok(finish(remote::download_items(r.clone(), vec![item], Sudo::default())).await);
+    assert!(m.contains("300 fichiers"), "{m}");
+    assert!(back.join("sous l'eau/vide").is_dir());
+    for i in [0, 1, 299] {
+        let rel = format!("sous l'eau/f{i}.txt");
+        assert_eq!(std::fs::read(back.join(&rel)).unwrap(), std::fs::read(l.join("projet").join(&rel)).unwrap());
+    }
 }
 
 #[tokio::test]
@@ -394,18 +544,19 @@ async fn assistant_cle_installe_et_verifie() {
     let dir = std::env::temp_dir().join(format!("lucarne-assist-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let key = dir.join("id_test");
-    remote::install_key(&e.host, e.port, &e.admin, &e.admin_password, &key).await.expect("installation");
+    let target = |pw: &str| e.params(&e.admin, e.port, Auth::Password(pw.into()));
+    remote::install_key(target(&e.admin_password), &key).await.expect("installation");
     assert!(key.exists() && key.with_extension("pub").exists());
     let r = remote::connect(e.params(&e.admin, e.port, Auth::Key { path: key.display().to_string(), passphrase: None }))
         .await
         .expect("connexion avec la nouvelle clé");
-    remote::install_key(&e.host, e.port, &e.admin, &e.admin_password, &key).await.expect("2ᵉ installation");
+    remote::install_key(target(&e.admin_password), &key).await.expect("2ᵉ installation");
     let pubkey = std::fs::read_to_string(key.with_extension("pub")).unwrap();
     let b64 = pubkey.split_whitespace().nth(1).unwrap();
     let n = r.exec_text(&format!("grep -c {} ~/.ssh/authorized_keys", remote::quote(b64))).await.unwrap();
     assert_eq!(n.1.trim(), "1", "pas de doublon dans authorized_keys");
     // Mauvais mot de passe : message clair, rien d'installé.
-    let err = remote::install_key(&e.host, e.port, &e.admin, "faux", &dir.join("autre")).await.unwrap_err();
+    let err = remote::install_key(target("faux"), &dir.join("autre")).await.unwrap_err();
     assert!(!err.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

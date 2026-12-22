@@ -10,7 +10,7 @@ async fn main() {
     let pass = a.get(5).cloned();
     let auth = if key == "-" { remote::Auth::Password(pass.clone().unwrap()) }
                else { remote::Auth::Key { path: key, passphrase: pass } };
-    let r = remote::connect(remote::ConnectParams { host, port, user, auth }).await.expect("connexion");
+    let r = remote::connect(remote::ConnectParams { host, port, user, auth, via: None }).await.expect("connexion");
     let (cwd, list) = r.list("").await.unwrap();
     println!("home = {cwd}, {} entrées", list.len());
 

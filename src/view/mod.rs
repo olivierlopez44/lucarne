@@ -1,0 +1,264 @@
+//! Affichage. `App::view` assemble la fenêtre ; chaque écran ou panneau a
+//! son module. Les petits éléments communs (séparateurs, info-bulles,
+//! cases à cocher) sont ici.
+
+mod editor;
+mod files;
+mod history;
+mod monitor;
+mod prefs;
+mod sidebar;
+mod snippets;
+mod terminal;
+
+use editor::view_editor;
+use files::{local_menu, remote_menu, view_files, view_local};
+use monitor::{mon_bar, mon_detail};
+use prefs::{view_about, view_prefs};
+use terminal::view_terminal;
+
+use crate::app::{App, COMPACT_WIDTH, Conn, Dnd, Ed, EditChoice, Files, KeyAssist, Msg, Pane, Split, Tab};
+use lucarne::remote::{self, ConnectError, Entry, SortKey};
+use lucarne::session::{AuthMethod, Session};
+use crate::style::{self as st, ic, icon};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Space, Tooltip, button, column, container, mouse_area, row, scrollable, stack, text, tooltip,
+};
+use iced::{Alignment, Color, Element, Length, Padding};
+
+/// Couleur du point d'état d'une connexion.
+fn conn_color(c: &Conn) -> Color {
+    match c {
+        Conn::Ready(_) => st::c().success,
+        Conn::Failed(_) => st::c().danger,
+        Conn::Lost { .. } | Conn::Connecting => st::c().star,
+        Conn::NeedSecret => st::c().faint,
+    }
+}
+
+impl App {
+    pub(crate) fn view(&self) -> Element<'_, Msg> {
+        let layout = &self.store.layout;
+        let content: Element<Msg> = if self.prefs_open {
+            view_prefs(&self.store.prefs)
+        } else if self.about_open {
+            view_about()
+        } else if self.history_open {
+            self.view_history()
+        } else if self.snippets_open {
+            self.view_snippets()
+        } else if let Some(s) = &self.editor {
+            view_editor(s, self.store.groups(), &self.store.sessions, &self.key_assist, self.store.sessions.iter().all(|x| x.id != s.id))
+        } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.local) {
+            let f = &tab.files;
+            let dragging_from = self.dnd.as_ref().filter(|d| d.active).map(|d| d.src);
+            row![
+                container(view_local(f, dragging_from, self.hover_pane, false, layout, layout.files_width >= 360.0))
+                    .padding(Padding { top: 16.0, left: 16.0, right: 16.0, bottom: 12.0 })
+                    .width(layout.files_width)
+                    .height(Length::Fill)
+                    .style(st::bg(st::c().bg)),
+                splitter(Split::Files, self.drag),
+                view_terminal(tab, false, false, self.snippet_bar(tab), self.snippet_confirm_banner()),
+            ]
+            .height(Length::Fill)
+            .into()
+        } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
+            row![
+                container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout))
+                    .width(layout.files_width)
+                    .height(Length::Fill)
+                    .style(st::bg(st::c().bg)),
+                splitter(Split::Files, self.drag),
+                view_terminal(tab, self.mon_open, self.store.prefs.monitor, self.snippet_bar(tab), self.snippet_confirm_banner()),
+            ]
+            .height(Length::Fill)
+            .into()
+        } else {
+            empty_state()
+        };
+
+        let left: Element<Msg> = if layout.compact {
+            row![self.view_rail(), vline()].into()
+        } else {
+            row![self.view_sidebar(), splitter(Split::Sidebar, self.drag)].into()
+        };
+
+        let mut main_col = column![self.view_tabs(), hline()];
+        if self.broadcast {
+            main_col = main_col.push(self.view_broadcast_bar()).push(hline());
+        }
+        let root: Element<Msg> = row![left, main_col.push(content).width(Length::Fill)].into();
+        let root: Element<Msg> = if self.toasts.is_empty() { root } else { stack![root, self.view_toasts()].into() };
+        // Menu clic droit des fichiers, dessiné par-dessus tout, là où on a cliqué.
+        let root: Element<Msg> = match (self.file_menu, self.active.and_then(|i| self.tabs.get(i))) {
+            (Some(m), Some(tab)) if self.editor.is_none() => {
+                let f = &tab.files;
+                let items = match m.pane {
+                    Pane::Remote => remote_menu(f, self.store.layout.show_local),
+                    Pane::Local => local_menu(f, matches!(f.conn, Conn::Ready(_))),
+                };
+                let (w, h) = (230.0, if m.pane == Pane::Remote { 230.0 } else { 160.0 });
+                let x = m.at.x.min(self.window_size.width - w - 8.0).max(0.0);
+                let y = m.at.y.min(self.window_size.height - h - 8.0).max(0.0);
+                stack![
+                    root,
+                    container(container(items).padding(5).width(w).style(st::menu)).padding(Padding { top: y, left: x, right: 0.0, bottom: 0.0 }),
+                ]
+                .into()
+            }
+            _ => root,
+        };
+
+        // Fermeture à confirmer, par-dessus tout.
+        let root: Element<Msg> = if self.closing.is_some() {
+            let mut body = column![text("Fermer quand même ?").size(16).font(st::UI_SEMI)].spacing(10);
+            for r in self.closing_risks() {
+                body = body.push(text(r).size(12.5).color(st::c().muted));
+            }
+            body = body.push(
+                row![
+                    button(text("Fermer").size(13)).style(st::danger_soft).padding([7, 14]).on_press(Msg::CloseConfirm(true)),
+                    button(text("Revenir").size(13)).style(st::primary).padding([7, 14]).on_press(Msg::CloseConfirm(false)),
+                ]
+                .spacing(8),
+            );
+            stack![root, iced::widget::opaque(container(container(body).padding(22).max_width(520).style(st::card)).center(Length::Fill))].into()
+        } else {
+            root
+        };
+
+        // Vignette du fichier glissé, qui suit le curseur.
+        match &self.dnd {
+            Some(d) if d.active => {
+                let chip = container(
+                    row![
+                        icon(ic::FILE).size(13).color(st::c().accent),
+                        text(match d.names.as_slice() {
+                            [one] => one.clone(),
+                            many => format!("{} éléments", many.len()),
+                        })
+                        .size(12.5)
+                    ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                )
+                .padding([5, 10])
+                .style(st::drag_chip);
+                stack![
+                    root,
+                    container(chip).padding(Padding { left: d.pos.x + 14.0, top: d.pos.y + 10.0, right: 0.0, bottom: 0.0 })
+                ]
+                .into()
+            }
+            _ => root,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// Date courte pour les listes : « 18/12 21:45 », ou « 18/12/2025 » si autre année.
+pub(crate) fn fmt_date(ts: i64) -> String {
+    use chrono::{Datelike, TimeZone};
+    let Some(d) = chrono::Local.timestamp_opt(ts, 0).single() else { return String::new() };
+    if d.year() == chrono::Local::now().year() {
+        d.format("%d/%m %H:%M").to_string()
+    } else {
+        d.format("%d/%m/%Y").to_string()
+    }
+}
+
+
+fn hline<'a>() -> Element<'a, Msg> {
+    container(Space::new()).height(1).width(Length::Fill).style(st::hairline).into()
+}
+
+fn vline<'a>() -> Element<'a, Msg> {
+    container(Space::new()).width(1).height(Length::Fill).style(st::hairline).into()
+}
+
+/// Séparateur déplaçable entre deux panneaux.
+fn splitter<'a>(which: Split, drag: Option<Split>) -> Element<'a, Msg> {
+    let active = drag == Some(which);
+    mouse_area(
+        row![
+            Space::new().width(3),
+            container(Space::new()).width(1).height(Length::Fill).style(st::splitter(active)),
+            Space::new().width(3),
+        ]
+        .height(Length::Fill),
+    )
+    .interaction(iced::mouse::Interaction::ResizingHorizontally)
+    .on_press(Msg::DragStart(which))
+    .into()
+}
+
+
+fn hint_right<'a>(content: impl Into<Element<'a, Msg>>, label: &'a str) -> Element<'a, Msg> {
+    tooltip(content, container(text(label).size(11.5)).padding([4, 8]).style(st::tooltip_box), tooltip::Position::Right)
+        .gap(6)
+        .into()
+}
+
+fn thin_scroll() -> scrollable::Direction {
+    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).margin(2))
+}
+
+fn hint<'a>(content: impl Into<Element<'a, Msg>>, label: &'a str) -> Tooltip<'a, Msg> {
+    tooltip(content, container(text(label).size(11.5)).padding([4, 8]).style(st::tooltip_box), tooltip::Position::Bottom)
+        .gap(4)
+}
+
+fn empty_state<'a>() -> Element<'a, Msg> {
+    container(
+        column![
+            container(icon(ic::TERMINAL).size(22).color(st::c().accent)).padding(14).style(st::notice(st::c().accent)),
+            text("Aucune connexion").size(16).font(st::UI_SEMI),
+            text("Choisis une session dans la liste, ou crée-en une nouvelle.").size(13).color(st::c().muted),
+            row![
+                button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8))
+                    .style(st::primary)
+                    .padding([8, 14])
+                    .on_press(Msg::NewSession),
+                button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(13)].spacing(8))
+                    .style(st::outline)
+                    .padding([8, 14])
+                    .on_press(Msg::OpenLocalTerm),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12)
+        .align_x(Alignment::Center),
+    )
+    .center(Length::Fill)
+    .style(st::bg(st::c().bg))
+    .into()
+}
+
+/// Nom d'onglet ; si la même session est ouverte plusieurs fois : « Banc (2) ».
+pub(crate) fn tab_label(tabs: &[Tab], i: usize) -> String {
+    let id = tabs[i].session.id;
+    let rank = tabs[..i].iter().filter(|t| t.session.id == id).count();
+    if rank == 0 { tabs[i].session.label() } else { format!("{} ({})", tabs[i].session.label(), rank + 1) }
+}
+
+/// Case à cocher dans le style de l'appli.
+fn check_row<'a>(on: bool, label: &'a str, msg: Msg) -> Element<'a, Msg> {
+    button(
+        row![
+            container(icon(if on { ic::CHECK } else { ' ' }).size(11).color(st::c().on_accent))
+                .center_x(16)
+                .center_y(16)
+                .style(st::bg(if on { st::c().accent } else { st::c().border_strong })),
+            text(label).size(12.5),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .style(st::ghost)
+    .padding([3, 2])
+    .on_press(msg)
+    .into()
+}
