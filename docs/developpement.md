@@ -1,0 +1,137 @@
+# Développement
+
+Fonctionnement interne, compilation, installeurs et tests. Pour l'utilisation, voir le [guide](guide.md).
+
+## Fonctionnement
+
+| Partie | Technique |
+|---|---|
+| Connexion | `russh` (Rust pur, chiffrement `ring`) |
+| Terminal | canal shell avec PTY `xterm-256color`, affiché par `iced_term` (moteur d'Alacritty) |
+| Lister un dossier | petit script `sh` + `ls -ldn` sur un canal exec |
+| Envoyer | `cat > fichier.part && mv fichier.part fichier`, puis `md5sum` |
+| Récupérer | `cat fichier` |
+| Dossier de petits fichiers | `tar` dans un seul canal, dans les deux sens (`cat` en secours) |
+| Rebond | canal `direct-tcpip` de la connexion au relais |
+| Récupérer un dossier | `find` + `stat` (un seul appel, BusyBox compris) pour l'arborescence, puis `cat` de 4 fichiers à la fois |
+| Port série | `serialport`, sur un fil par onglet qui rouvre le port quand il revient |
+| Terminal local | PTY du système (ConPTY sous Windows), via `iced_term` |
+| Suivre le `cd` du terminal | après chaque Entrée, un petit script lit `/proc` : le shell est le processus de la même connexion SSH qui a un terminal, et son dossier est `/proc/<programme au premier plan>/cwd` |
+
+## Compiler
+
+Prérequis : Rust stable (https://rustup.rs).
+
+```
+cargo run --release
+```
+
+Les sessions de l'ancien nom (TermCible) sont reprises automatiquement au premier lancement, sans toucher aux anciens fichiers.
+
+Sous Linux, il faut les paquets de développement habituels d'une appli graphique : `libxkbcommon-dev libwayland-dev libfontconfig1-dev`.
+
+### Exécutable Windows par GitHub Actions
+
+`.github/workflows/ci.yml` tourne à chaque push sur `main` : tests (avec la cible SSH de test), puis `lucarne.exe` (compilé nativement sous Windows) et le binaire Linux, téléchargeables dans l'onglet **Actions** du dépôt, rubrique *Artifacts*.
+
+Pour une version à donner aux collègues :
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Une **Release** GitHub est créée avec :
+
+- `lucarne_0.1.0_x64-setup.exe` : installeur Windows (pour l'utilisateur courant, sans droits admin, raccourci dans le menu Démarrer, désinstallation depuis « Programmes installés ») ;
+- `lucarne-v0.1.0-windows-portable.exe` : le même programme sans installation ;
+- `lucarne_0.1.0_amd64.deb`, l'AppImage et `lucarne-v0.1.0-linux` pour Linux.
+
+Le numéro de version des installeurs vient de `version` dans `Cargo.toml` : le mettre à jour avant de poser le tag.
+
+### Installeurs (cargo-packager)
+
+La configuration est dans `Cargo.toml` (`[package.metadata.packager]`). En local :
+
+```
+cargo install cargo-packager --locked
+cargo packager --release --formats nsis            # Windows → target/packager/*-setup.exe
+cargo packager --release --formats deb,appimage    # Linux
+```
+
+L'installeur Windows ne touche pas aux sessions (`%APPDATA%\lucarne`) ; à la désinstallation, une case (décochée par défaut) permet de les effacer. L'icône de l'exe vient de `assets/icon.ico`, intégrée par `build.rs`.
+
+### Exécutable Windows par la CI GitLab
+
+`.gitlab-ci.yml` compile à chaque push :
+
+- les tests ;
+- `lucarne.exe` pour Windows (compilation croisée MinGW depuis un runner Linux Docker) ;
+- le binaire Linux.
+
+Les fichiers sont dans **Build > Artefacts** du pipeline. Sur un tag (ex. `v0.3.0`), l'exe Windows est gardé sans limite de durée : c'est le lien à donner aux collègues. Ils n'ont rien à installer.
+
+Le runner doit pouvoir joindre `crates.io` et `static.rust-lang.org`. Sur un réseau fermé, il faut un miroir (`.cargo/config.toml` + `[source]`), ou bien lancer `cargo vendor` une fois et committer le dossier `vendor/`.
+
+## Tests automatiques
+
+```
+cargo test                 # tout
+cargo test sudo            # seulement les tests dont le nom contient « sudo »
+```
+
+191 tests, répartis en plusieurs groupes :
+
+| Où | Quoi | Combien |
+|---|---|---|
+| `src/remote/` | Chemins, protection des noms pour le shell, tailles, messages d'erreur et de fin d'envoi, `known_hosts`, tri, droits valides, génération de clé, MD5 d'un fichier du PC, **noms adaptés à Windows** (collisions de casse comprises). Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon, **dossier du shell** (faux `/proc` : shell, programme au premier plan, connexion sans terminal). Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés. **Archives `tar`** : relecture à l'identique, archive coupée ou hostile, extraction sur la cible, noms hostiles ignorés, envoi coupé sans dégât, **liste, recherche (noms masqués) et suppression dans `known_hosts`** | 41 |
+| `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
+| `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
+| `src/session.rs`, `src/serial.rs`, `src/sshconfig.rs`, `src/sshedit.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible**, **port série** (débranché, repris, libéré ; pseudo-terminal sous Linux), **modification de `~/.ssh/config`** (reste du fichier identique à l'octet près, saisies piégées refusées) | 47 |
+| `src/app/tests.rs`, `src/view/`, `src/fit.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer**, **onglet série**, **écran Dossier .ssh** | 63 |
+| `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH**, **récupération d'un dossier entier en parallèle** (MD5 comparé, dossier vide recréé, lien ignoré), **dossier root refusé puis récupéré via sudo**, **envoi de plusieurs éléments en un lot** (MD5 de chaque fichier, `md5sum` distant), **dossier du shell suivi** (`cd`, programme au premier plan), **connexion par un relais**, **300 petits fichiers par `tar`** dans les deux sens, **24 transferts annulés** sans dégât | 24 |
+
+Les tests d'intégration ont besoin d'une cible de test. Le script la monte en local (Debian/Ubuntu, en root : conteneur ou VM jetable) :
+
+```
+sudo bash tests/support/setup_target.sh
+source /tmp/lucarne-target/env
+cargo test --test ssh
+```
+
+Sans ces variables d'environnement, les tests d'intégration s'affichent « ignoré » et passent, pour que `cargo test` marche partout. La CI GitLab monte cette cible et lance **tous** les tests à chaque push.
+
+La config des tests est isolée : la variable `LUCARNE_CONFIG_DIR` déplace le fichier des sessions. Elle sert aussi pour une version portable, par exemple sur une clé USB.
+
+## Test de la partie fichiers sans interface
+
+```
+cargo run --example selftest -- 192.168.1.50 22 root C:\Users\moi\.ssh\id_ed25519
+```
+
+Ce test crée un dossier de test, envoie un fichier de 3 Mo (avec contrôle MD5) et une arborescence, récupère le fichier, compare les octets, renomme, puis supprime le dossier. Pour une authentification par mot de passe, remplace la clé par `-` et ajoute le mot de passe en dernier argument.
+
+## Dépendance modifiée
+
+`vendor/iced_term` est une copie d'iced_term 0.8 (licence MIT), branchée via `[patch.crates-io]`. J'y ai ajouté :
+
+- un terminal alimenté par un flux distant (`Terminal::new_remote`, `RemoteInput`) au lieu d'un PTY local ;
+- `ClearAll` (écran + historique), `Paste` (avec « bracketed paste ») et `selection_text()` ;
+- le redimensionnement forcé quand le terminal est remplacé au même endroit (reconnexion).
+
+## Organisation du code
+
+| Dossier / fichier | Rôle |
+|---|---|
+| `src/remote/` | Connexion SSH et opérations sur la cible : `mod.rs` (connexion, listage, écritures, sudo), `transfer.rs` (envois, récupérations, MD5), `archive.rs` (dossiers par `tar`), `cwd.rs` (dossier du shell), `hosts.rs` (`known_hosts`), `keys.rs` (assistant clé) |
+| `src/local.rs`, `session.rs`, `serial.rs`, `sshconfig.rs`, `sshedit.rs`, `snippets.rs`, `monitor.rs`, `history.rs`, `log.rs`, `rate.rs` | Fichiers du PC, sessions et préférences, port série, import OpenSSH et modification de `config`, commandes favorites, performances, historique, journal, débit |
+| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `ssh`, `prefs`) ; `state.rs` et `msg.rs` définissent les types |
+| `src/view/` | Affichage, un fichier par zone : barre latérale, terminal, fichiers, fiche, préférences, commandes, historique, performances |
+| `src/style.rs`, `src/fit.rs` | Thèmes et icônes, noms coupés avec « … » |
+
+Les modules `remote`, `local`, etc. forment la bibliothèque `lucarne`, testable sans fenêtre ; `app` et `view` forment l'exécutable.
+
+## Style
+
+Thèmes sombre et clair maison (`src/style.rs`, palettes `DARK` et `LIGHT`) : une seule couleur d'accent, bordures d'un pixel, icônes au trait. Polices intégrées, toutes sous licence libre : Inter (OFL), JetBrains Mono (OFL), Lucide (ISC).
+

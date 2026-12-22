@@ -3,8 +3,10 @@ name = "lucarne"
 version = "0.3.0"
 edition = "2024"
 description = "Terminal SSH et explorateur de fichiers pour cibles embarquées sans SFTP"
+license = "MIT"
+repository = "https://github.com/olivierlopez44/lucarne"
 
-# Installeurs : `cargo packager --release` (voir README, « Installeurs »).
+# Installeurs : `cargo packager --release` (voir docs/developpement.md, « Installeurs »).
 # Windows : installeur NSIS (.exe), pour l'utilisateur courant, sans droits admin.
 # Linux : .deb et AppImage.
 [package.metadata.packager]

@@ -1,7 +1,7 @@
 # CI Lucarne : tests + exécutables Windows et Linux téléchargeables.
 #
 # Prérequis : un runner GitLab avec l'exécuteur Docker et un accès à
-# crates.io / static.rust-lang.org (ou un miroir interne, voir README).
+# crates.io / static.rust-lang.org (ou un miroir interne, voir docs/developpement.md).
 #
 # Les binaires sont dans « Build > Artefacts » de chaque pipeline. Sur un tag
 # (ex. v0.3.0), les artefacts sont gardés sans limite de durée.
