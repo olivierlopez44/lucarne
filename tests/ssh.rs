@@ -667,7 +667,8 @@ async fn synchronisation_vers_un_dossier_root() {
     let pc = local_dir("sync-root");
     std::fs::create_dir_all(pc.join("sous")).unwrap();
     std::fs::write(pc.join("sous/neuf.conf"), "x=1").unwrap();
-    std::fs::write(pc.join("run.sh"), "#!/bin/sh\necho v2\n").unwrap();
+    // « v2 » est déjà posé par un autre test : il faut un contenu à part.
+    std::fs::write(pc.join("run.sh"), "#!/bin/sh\necho sync\n").unwrap();
     let before = leftovers(&r).await;
 
     let none = Sudo { enabled: false, password: None };
