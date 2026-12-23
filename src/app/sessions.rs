@@ -75,9 +75,19 @@ impl App {
             }
             Ed::Serial(v) => {
                 let scan = v.is_some() && s.serial.is_none();
+                if s.vnc.take().is_some() {
+                    let new = Session::new(s.id);
+                    (s.port, s.user) = (new.port, new.user);
+                }
                 s.serial = v;
                 if scan {
                     return scan_ports();
+                }
+            }
+            Ed::Vnc(v) => {
+                s.serial = None;
+                if s.vnc.replace(v).is_none() {
+                    (s.port, s.user) = (lucarne::vnc::PORT, String::new());
                 }
             }
             Ed::Cancel => self.editor = None,
@@ -87,8 +97,15 @@ impl App {
                 }
                 let mut s = self.editor.take().unwrap();
                 s.group = s.group.trim().to_string();
-                if s.serial.is_some() {
+                if !s.is_ssh() {
                     s.jump = None;
+                    s.tunnels.clear();
+                }
+                // Autre machine : le certificat retenu n'est pas le sien.
+                if let Some(v) = &mut s.vnc
+                    && self.store.sessions.iter().any(|x| x.id == s.id && (&x.host, x.port) != (&s.host, s.port))
+                {
+                    v.cert = None;
                 }
                 // Options qui s'appliquent tout de suite aux onglets ouverts.
                 let mut tasks = vec![];
@@ -280,6 +297,13 @@ impl App {
                     self.active = Some(self.tabs.len() - 1);
                     return task;
                 }
+                if tab.session.vnc.is_some() {
+                    tab.vnc = Some(Vnc::default());
+                    let task = open_vnc(&mut tab);
+                    self.tabs.push(tab);
+                    self.active = Some(self.tabs.len() - 1);
+                    return task;
+                }
                 // Un mot de passe à saisir (cible ou relais) : on attend.
                 let asks = |s: &Session| s.auth == AuthMethod::Password;
                 let connect = if !asks(&tab.session) && !tab.relay.iter().flatten().any(asks) {
@@ -307,6 +331,12 @@ impl App {
             }
             Msg::SelectTab(i) => {
                 self.close_screens();
+                if let Some(v) = self.active_tab().and_then(|t| t.vnc.as_mut()) {
+                    v.release();
+                }
+                if let Some(v) = self.tabs.get_mut(i).and_then(|t| t.vnc.as_mut()) {
+                    v.wake();
+                }
                 self.active = Some(i);
                 self.editor = None;
                 if let Some(term) = self.tabs.get(i).and_then(|t| t.term.as_ref()) {

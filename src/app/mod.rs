@@ -19,14 +19,16 @@ mod state;
 mod terminal;
 mod transfers;
 mod updates;
+mod vnc;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use keys::{Shortcut, find_id, search_id};
+pub(crate) use keys::{F_KEYS, Shortcut, app_key, find_id, search_id};
 pub(crate) use msg::*;
 pub(crate) use snippets::{SnippetForm, snippet_name_id};
 pub(crate) use ssh::*;
 pub(crate) use state::*;
+pub(crate) use vnc::{Vnc, VncMsg};
 
 use connection::{begin_connect, open_serial, start_tunnels, mark_lost, session_params};
 use edit::{poll_edits, unsent_edits};
@@ -34,6 +36,7 @@ use files::{list, list_local};
 use keys::pass_keys;
 use ops::{failed_pending, sudo_for};
 use terminal::{SharedLog, cwd_after, open_shell, start_local_shell, stop_log};
+use vnc::open_vnc;
 use transfers::{next_upload, run_transfer, start_compare, start_downloads, start_drag_out};
 
 use crate::style;
@@ -234,6 +237,7 @@ impl App {
                 | Msg::Modifiers(_)
                 | Msg::PressMove(_)
                 | Msg::Transfer(..)
+                | Msg::Vnc(_)
                 | Msg::Noop
         );
         if !keeps_menu {
@@ -340,6 +344,7 @@ impl App {
             | Msg::UpdateHide => self.update_updates(msg),
             Msg::Editor(ed) => self.update_editor(ed),
             Msg::Ssh(m) => self.update_ssh(m),
+            Msg::Vnc(m) => self.update_vnc(m),
             Msg::Shortcut(sc) => self.on_shortcut(sc),
             Msg::Noop => Task::none(),
         }
@@ -383,7 +388,7 @@ impl App {
             Subscription::none()
         };
         // Surveillance des connexions (coupure, reconnexion).
-        let watch = if self.tabs.iter().any(|t| matches!(t.files.conn, Conn::Ready(_) | Conn::Lost { .. })) {
+        let watch = if self.tabs.iter().any(|t| matches!(t.files.conn, Conn::Ready(_) | Conn::VncOpen | Conn::Lost { .. })) {
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick)
         } else {
             Subscription::none()

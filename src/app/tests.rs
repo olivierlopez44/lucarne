@@ -1050,6 +1050,179 @@ fn une_session_serie_ne_sert_pas_de_relais() {
     assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)));
 }
 
+// ------------------------------------------------------------ VNC
+
+fn vnc_tab(a: &mut App) -> u64 {
+    let id = add_session(a, AuthMethod::Key, "");
+    a.store.sessions.last_mut().unwrap().vnc = Some(Default::default());
+    let _ = a.update(Msg::Connect(id));
+    a.tabs.last().unwrap().id
+}
+
+/// Message de la connexion en cours.
+fn vnc_event(a: &mut App, tab: u64, e: lucarne::vnc::Event) {
+    let run = a.tabs.iter().find(|t| t.id == tab).unwrap().vnc.as_ref().unwrap().run;
+    let _ = a.update(Msg::Vnc(VncMsg::Event(tab, run, e)));
+    let _ = a.view();
+}
+
+fn vnc_open(a: &mut App, tab: u64) -> tokio::sync::mpsc::UnboundedReceiver<lucarne::vnc::Input> {
+    let (input, rx) = tokio::sync::mpsc::unbounded_channel();
+    vnc_event(a, tab, lucarne::vnc::Event::Open { name: "écran".into(), safety: lucarne::vnc::Safety::Tls, input });
+    rx
+}
+
+#[test]
+fn session_vnc_dans_la_fiche() {
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Vnc(Default::default())));
+    let _ = a.view();
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert!(a.editor.is_some(), "sans hôte : pas d'enregistrement");
+    let _ = a.update(Msg::Editor(Ed::Host("10.0.0.9".into())));
+    // Aller-retour : chaque type retrouve son port et son utilisateur.
+    let _ = a.update(Msg::Editor(Ed::Serial(None)));
+    let s = a.editor.as_ref().unwrap();
+    assert_eq!((s.port, s.user.as_str(), s.is_ssh()), (22, "root", true));
+    let _ = a.update(Msg::Editor(Ed::Vnc(Default::default())));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    assert_eq!(a.store.sessions[0].label(), "10.0.0.9:5900");
+
+    // Le certificat retenu suit la machine, pas la fiche.
+    let id = a.store.sessions[0].id;
+    a.store.sessions[0].vnc.as_mut().unwrap().cert = Some("AA".into());
+    for (edit, kept) in [(Ed::Name("Écran".into()), true), (Ed::Host("10.0.0.8".into()), false)] {
+        let _ = a.update(Msg::EditSession(id));
+        let _ = a.view();
+        let _ = a.update(Msg::Editor(edit));
+        let _ = a.update(Msg::Editor(Ed::Save));
+        assert_eq!(a.store.sessions[0].vnc.as_ref().unwrap().cert.is_some(), kept);
+    }
+    // Relu depuis le fichier à l'identique.
+    let text = toml::to_string(&a.store).unwrap();
+    assert_eq!(toml::from_str::<Store>(&text).unwrap().sessions, a.store.sessions);
+    // Jamais un relais SSH.
+    let target = add_session(&mut a, AuthMethod::Key, "k");
+    a.store.sessions[1].jump = Some(id);
+    let _ = a.update(Msg::Connect(target));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)));
+}
+
+#[test]
+fn vnc_questions_puis_mot_de_passe() {
+    use lucarne::vnc::{Event, Problem};
+    let mut a = app();
+    let tab = vnc_tab(&mut a);
+    assert!(!a.tabs[0].broadcast_on && matches!(a.tabs[0].files.conn, Conn::Connecting));
+    let _ = a.view();
+
+    vnc_event(&mut a, tab, Event::Closed(Problem::Plain("rien n'est chiffré".into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::NeedSecret));
+    let _ = a.update(Msg::Vnc(VncMsg::Accept));
+    assert!(a.store.sessions[0].vnc.as_ref().unwrap().plain, "retenu dans la session");
+    assert!(matches!(a.tabs[0].files.conn, Conn::Connecting));
+
+    vnc_event(&mut a, tab, Event::Closed(Problem::Anonymous("sans certificat".into())));
+    let _ = a.update(Msg::Vnc(VncMsg::Accept));
+    assert!(a.store.sessions[0].vnc.as_ref().unwrap().anon);
+    vnc_event(&mut a, tab, Event::Closed(Problem::Certificate { fingerprint: "AA".into(), changed: false }));
+    let _ = a.update(Msg::Vnc(VncMsg::Accept));
+    assert_eq!(a.store.sessions[0].vnc.as_ref().unwrap().cert.as_deref(), Some("AA"));
+
+    // Fiche passée à une autre machine entre-temps : son certificat n'est pas celui-là.
+    a.store.sessions[0].host = "10.0.0.2".into();
+    vnc_event(&mut a, tab, Event::Closed(Problem::Certificate { fingerprint: "BB".into(), changed: true }));
+    let _ = a.update(Msg::Vnc(VncMsg::Accept));
+    assert_eq!(a.store.sessions[0].vnc.as_ref().unwrap().cert.as_deref(), Some("AA"));
+
+    vnc_event(&mut a, tab, Event::Closed(Problem::Password(None)));
+    let _ = a.update(Msg::Vnc(VncMsg::Accept));
+    assert!(matches!(a.tabs[0].files.conn, Conn::NeedSecret), "rien à accepter ici");
+    let _ = a.update(Msg::Secret("cible".into()));
+    let _ = a.update(Msg::ConnectFiles);
+    assert_eq!((a.tabs[0].secret_mem.as_str(), a.tabs[0].files.secret.as_str()), ("cible", ""));
+    vnc_event(&mut a, tab, Event::Closed(Problem::Password(Some("".into()))));
+    assert!(a.tabs[0].secret_mem.is_empty(), "refusé : on ne le renvoie pas");
+    assert!(!toml::to_string(&a.store).unwrap().contains("cible"));
+}
+
+#[test]
+fn vnc_coupure_reconnexion_et_messages_perimes() {
+    use lucarne::vnc::{Event, Problem};
+    let mut a = app();
+    let tab = vnc_tab(&mut a);
+    vnc_event(&mut a, tab, Event::Closed(Problem::Other("refusé".into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)), "premier essai : on n'insiste pas");
+    let _ = a.update(Msg::ConnectFiles);
+    let _rx = vnc_open(&mut a, tab);
+    assert!(matches!(a.tabs[0].files.conn, Conn::VncOpen));
+
+    vnc_event(&mut a, tab, Event::Closed(Problem::Other("coupé".into())));
+    let old = a.tabs[0].vnc.as_ref().unwrap().run;
+    let _ = a.update(Msg::ReconnectNow);
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { attempts: 1, in_flight: true, .. }));
+    let late = Event::Closed(Problem::Other("en retard".into()));
+    let _ = a.update(Msg::Vnc(VncMsg::Event(tab, old, late)));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { in_flight: true, .. }), "ancienne connexion ignorée");
+    vnc_event(&mut a, tab, Event::Closed(Problem::Other("encore".into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { in_flight: false, .. }));
+    let _rx = vnc_open(&mut a, tab);
+    assert!(matches!(a.tabs[0].files.conn, Conn::VncOpen));
+
+    // Arrêt pendant un essai : il ne doit pas aboutir après coup.
+    vnc_event(&mut a, tab, Event::Closed(Problem::Other("coupé".into())));
+    let _ = a.update(Msg::ReconnectNow);
+    let run = a.tabs[0].vnc.as_ref().unwrap().run;
+    let _ = a.update(Msg::StopReconnect);
+    let (input, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = a.update(Msg::Vnc(VncMsg::Event(tab, run, Event::Open { name: "".into(), safety: Default::default(), input })));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)));
+}
+
+#[test]
+fn vnc_touches_relachees_en_partant() {
+    use lucarne::vnc::Input;
+    let mut a = app();
+    let tab = vnc_tab(&mut a);
+    vnc_tab(&mut a);
+    let _ = a.update(Msg::SelectTab(0));
+    let mut rx = vnc_open(&mut a, tab);
+    let mut got = || std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+    let ctrl = 0xffe3;
+    let press = |a: &mut App| {
+        let _ = a.update(Msg::Vnc(VncMsg::Input(vec![Input::Pointer(1, 5, 6), Input::Key(true, ctrl)])));
+    };
+    let freed = [Input::Key(false, ctrl), Input::Pointer(0, 5, 6)];
+
+    press(&mut a);
+    assert_eq!(got().len(), 2);
+    let _ = a.update(Msg::Shortcut(Shortcut::ZoomIn));
+    assert_eq!(got(), freed, "raccourci de l'appli");
+    assert!(a.tabs[0].vnc.as_ref().unwrap().focused);
+    press(&mut a);
+    got();
+    let _ = a.update(Msg::Vnc(VncMsg::Blur));
+    assert_eq!(got(), freed);
+    assert!(!a.tabs[0].vnc.as_ref().unwrap().focused);
+    press(&mut a);
+    got();
+    let _ = a.update(Msg::Vnc(VncMsg::Release));
+    assert_eq!(got(), freed, "autre fenêtre");
+    assert!(a.tabs[0].vnc.as_ref().unwrap().focused, "le clavier revient avec la fenêtre");
+    press(&mut a);
+    got();
+    let _ = a.update(Msg::SelectTab(1));
+    assert_eq!(got(), freed, "autre onglet");
+    let _ = a.update(Msg::SelectTab(0));
+
+    let _ = a.update(Msg::Vnc(VncMsg::CtrlAltDel));
+    let del: Vec<_> = got();
+    assert_eq!((del.len(), &del[0], &del[5]), (6, &Input::Key(true, ctrl), &Input::Key(false, ctrl)));
+    let _ = a.update(Msg::Vnc(VncMsg::Pasted(tab, Some("collé".into()))));
+    assert_eq!(got(), [Input::Clipboard("collé".into())]);
+}
+
 // ------------------------------------------------------------ dossier .ssh
 
 fn ssh_app(name: &str) -> App {

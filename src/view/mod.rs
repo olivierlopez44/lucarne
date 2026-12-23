@@ -12,6 +12,7 @@ mod snippets;
 mod ssh;
 mod terminal;
 mod update;
+mod vnc;
 
 use editor::view_editor;
 use files::{local_menu, remote_menu, view_files, view_local};
@@ -33,7 +34,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 /// Couleur du point d'état d'une connexion.
 fn conn_color(c: &Conn) -> Color {
     match c {
-        Conn::Ready(_) | Conn::SerialOpen => st::c().success,
+        Conn::Ready(_) | Conn::SerialOpen | Conn::VncOpen => st::c().success,
         Conn::Failed(_) => st::c().danger,
         Conn::Lost { .. } | Conn::Connecting => st::c().star,
         Conn::NeedSecret | Conn::SerialFree => st::c().faint,
@@ -72,6 +73,8 @@ impl App {
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.serial.is_some()) {
             // Port série : pas de fichiers, toute la largeur pour le terminal.
             view_terminal(tab, false, false, self.snippet_bar(tab), self.snippet_confirm_banner())
+        } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.vnc.is_some()) {
+            vnc::view_vnc(tab)
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             row![
                 container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout, self.window_size.height))

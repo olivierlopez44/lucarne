@@ -22,8 +22,8 @@ pub(super) fn view_files<'a>(
         Conn::Failed(_) => "déconnecté".into(),
         Conn::NeedSecret => "en attente".into(),
         Conn::Lost { attempts, .. } => format!("reconnexion… ({attempts})"),
-        // Un onglet série n'a pas de panneau de fichiers.
-        Conn::SerialOpen | Conn::SerialFree => String::new(),
+        // Ces onglets n'ont pas de panneau de fichiers.
+        Conn::SerialOpen | Conn::SerialFree | Conn::VncOpen => String::new(),
     };
     let header = column![
         text(s.label()).size(15).font(st::UI_SEMI),
@@ -57,7 +57,7 @@ pub(super) fn view_files<'a>(
         .into(),
         Conn::Connecting => container(text("Connexion en cours…").size(12.5).color(st::c().muted)).padding([12, 0]).into(),
         Conn::NeedSecret => secret_form(tab, None),
-        Conn::SerialOpen | Conn::SerialFree => Space::new().into(),
+        Conn::SerialOpen | Conn::SerialFree | Conn::VncOpen => Space::new().into(),
         Conn::Failed(ConnectError::UnknownHost { host, port, fingerprint, .. }) => host_key_form(host, *port, fingerprint, false),
         Conn::Failed(ConnectError::KeyChanged { host, port, fingerprint, .. }) => host_key_form(host, *port, fingerprint, true),
         Conn::Failed(ConnectError::Other(e)) => secret_form(tab, Some(e)),

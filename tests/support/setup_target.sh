@@ -23,6 +23,8 @@ command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || need+=(openssh-server)
 command -v ssh-keygen >/dev/null || need+=(openssh-client)
 command -v busybox >/dev/null || need+=(busybox)
 command -v sudo >/dev/null || need+=(sudo)
+command -v Xvnc >/dev/null || need+=(tigervnc-standalone-server tigervnc-tools)
+command -v openssl >/dev/null || need+=(openssl)
 if [ ${#need[@]} -gt 0 ]; then
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${need[@]}" >/dev/null
@@ -76,7 +78,21 @@ CONF
 start "$PORT" host
 start "$PORT_UNKNOWN" host_unknown
 start "$PORT_CHANGED" host_changed
-sleep 1
+
+# Trois écrans TigerVNC : mot de passe seul, sous TLS (X509), sous TLS sans certificat.
+[ -f vnc.pem ] || openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=cible -keyout vnc.key -out vnc.pem 2>/dev/null
+echo vncpw | vncpasswd -f > vnc.passwd
+chmod 600 vnc.passwd vnc.key
+vnc() { # écran port options…
+  local d=$1 p=$2; shift 2
+  [ -f "vnc_$p.pid" ] && kill "$(cat "vnc_$p.pid")" 2>/dev/null && sleep 1
+  Xvnc ":$d" -rfbport "$p" -localhost -geometry 640x400 -depth 24 -PasswordFile "$BASE/vnc.passwd" "$@" >"vnc_$p.log" 2>&1 &
+  echo $! > "vnc_$p.pid"
+}
+vnc 71 5971 -SecurityTypes VncAuth
+vnc 72 5972 -SecurityTypes X509Vnc -X509Cert "$BASE/vnc.pem" -X509Key "$BASE/vnc.key"
+vnc 73 5973 -SecurityTypes TLSVnc
+sleep 2
 
 # known_hosts : la cible normale est connue ; celle « reflashée » est connue
 # avec une AUTRE clé (celle de host) ; l'inconnue n'y est pas.
@@ -94,7 +110,7 @@ echo "[127.0.0.1]:$PORT_CHANGED $(cut -d' ' -f1,2 host.pub)" >> "$KH"
 if [ "$RUN_USER" != root ]; then
   chown "$RUN_USER" "$(dirname "$KH")" "$KH" "$BASE/user" "$BASE/user.pub"
   chmod 700 "$(dirname "$KH")"
-  chmod 644 "$BASE"/sshd_*.log 2>/dev/null || true
+  chmod 644 "$BASE"/*.log 2>/dev/null || true
 fi
 
 cat > env <<ENV
@@ -108,5 +124,10 @@ export LUCARNE_TEST_PASSWORD=tcpw
 export LUCARNE_TEST_ADMIN=tadmin
 export LUCARNE_TEST_ADMIN_PASSWORD=tapw
 export LUCARNE_TEST_ROOT_DIR=/etc/lucarne-root
+export LUCARNE_TEST_VNC=5971
+export LUCARNE_TEST_VNC_TLS=5972
+export LUCARNE_TEST_VNC_ANON=5973
+export LUCARNE_TEST_VNC_PASSWORD=vncpw
+export LUCARNE_TEST_VNC_CERT=$(openssl x509 -in vnc.pem -noout -fingerprint -sha256 | cut -d= -f2)
 ENV
-echo "Cible de test prête. Lance :  source $BASE/env && cargo test --test ssh"
+echo "Cible de test prête. Lance :  source $BASE/env && cargo test --test ssh --test vnc"

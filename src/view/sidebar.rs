@@ -203,7 +203,7 @@ impl App {
         let confirm = self.confirm_delete_session == Some(s.id);
         let hovered = self.hovered_session == Some(s.id) || confirm;
 
-        let leading = container(icon(if s.serial.is_some() { ic::CPU } else { ic::SERVER }).size(14).color(if open { st::c().accent } else { st::c().muted }))
+        let leading = container(icon(if s.serial.is_some() { ic::CPU } else if s.vnc.is_some() { ic::MONITOR } else { ic::SERVER }).size(14).color(if open { st::c().accent } else { st::c().muted }))
             .padding(7)
             .style(st::bg(if open { st::alpha(st::c().accent, 0.12) } else { st::c().surface }));
 
@@ -262,7 +262,7 @@ impl App {
         for (i, t) in self.tabs.iter().enumerate() {
             let active = self.active == Some(i) && self.editor.is_none();
             let mut chip = row![].spacing(8).align_y(Alignment::Center);
-            if self.broadcast && !t.local && t.serial.is_none() {
+            if self.broadcast && !t.local && t.session.is_ssh() {
                 chip = chip.push(hint(
                     button(
                         container(icon(if t.broadcast_on { ic::CHECK } else { ' ' }).size(10).color(st::c().on_accent))

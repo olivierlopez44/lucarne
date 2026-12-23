@@ -49,6 +49,10 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 - **Tunnels SSH** : l'interface web d'une carte s'ouvre sur `localhost`, et revient après une coupure.
 - **Recherche dans le terminal** (Ctrl+Maj+F).
 
+**Nouveau dans la 0.5.0** :
+
+- **Écran distant VNC**, avec mot de passe, et chiffré par TLS si le serveur le permet. Le certificat est vérifié à chaque connexion ; le TLS sans certificat de TigerVNC (`TLSVnc`) marche aussi, après ton accord.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images

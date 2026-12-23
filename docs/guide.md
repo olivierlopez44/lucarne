@@ -34,6 +34,18 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - Journal horodaté, commandes favorites, copier/coller et défilement comme en SSH. Pas de fichiers, de performances ni de diffusion.
 - Sous Linux, le compte doit être dans le groupe `dialout`.
 
+**Écran distant VNC** (« Nouvelle session » → « VNC »)
+- Affiche et commande l'écran d'une machine qui a un serveur VNC (TigerVNC, x11vnc, serveur intégré à une application Qt…). La connexion est directe, sans passer par SSH.
+- **Avec TLS et certificat** (`X509None`, `X509Vnc`, `X509Plain`) : au premier contact, Lucarne montre l'empreinte SHA-256 du certificat et attend ta confirmation. S'il change ensuite, il te prévient. Pour la comparer sur le serveur : `openssl x509 -in cert.pem -noout -fingerprint -sha256`.
+- **Avec TLS sans certificat** (`TLSNone`, `TLSVnc`, `TLSPlain`) : la connexion est chiffrée, mais rien ne prouve que c'est bien ta machine qui répond. Lucarne demande ton accord une fois. Si le serveur propose aussi un certificat, c'est lui qui est utilisé.
+- **Sans TLS** : possible, mais seulement après ton accord, car l'écran et ce que tu tapes circulent en clair.
+- La barre affiche en permanence « TLS », « TLS sans certificat » ou « non chiffré ».
+- **Mot de passe** demandé à la connexion, gardé en mémoire seulement. L'utilisateur ne se remplit que si le serveur en demande un.
+- **Clic dans l'écran** : le clavier y va (liseré bleu). Clic ailleurs : il revient à Lucarne. Ctrl+Tab, Ctrl+Maj+T / W / L / F et Ctrl + / − / 0 restent à Lucarne.
+- **Ctrl+Alt+Suppr** a son bouton, car Windows garde ces touches pour lui.
+- **Presse-papiers** : « Envoyer le presse-papiers » donne celui du PC à la machine distante, « Copier » fait l'inverse. Rien n'est échangé tout seul.
+- L'image garde ses proportions et s'adapte à la fenêtre. Après une coupure, la dernière image reste affichée et Lucarne se reconnecte. Un onglet caché ne reçoit qu'une image par seconde.
+
 **Dossier .ssh** (icône clé en bas de la barre latérale)
 - **Hôtes connus** : la liste de `known_hosts` (machine, type de clé, empreinte), avec recherche et suppression d'une ligne en deux clics. Les noms masqués par OpenSSH (`HashKnownHosts`) se retrouvent en tapant le nom exact, ou `nom:port`.
 - **Machines (config)** : ajouter, modifier ou retirer un `Host` de `~/.ssh/config`, avec une aide sous chaque champ, les clés du dossier et les relais proposés, et l'aperçu de ce qui sera écrit. Signale un nom déjà pris, une clé introuvable, un relais inconnu ou un réglage placé plus haut qui l'emporterait.
@@ -157,6 +169,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - « Modifier sur le PC » n'exécute pas les scripts et programmes (`.js`, `.bat`, `.ps1`…) : ils s'ouvrent dans le Bloc-notes, sauf éditeur choisi dans les préférences.
 - Dans le terminal, seuls les liens `http(s)` et `mailto` s'ouvrent.
 - Clé d'hôte vérifiée à chaque connexion, relais compris.
+- VNC : certificat comparé à chaque connexion à celui que tu as accepté. Une fois un certificat retenu, Lucarne ne s'en passe plus sans te le demander. Sans certificat, une écoute du réseau ne donne rien, mais quelqu'un capable de se placer entre ton PC et la machine pourrait se faire passer pour elle : préfère `X509Vnc` hors d'un réseau de confiance. Les images reçues sont contrôlées avant d'être décodées.
 
 **Mises à jour**
 - Lucarne ne contacte GitHub que pour chercher et télécharger une version : aucune donnée sur toi ou tes cibles n'est envoyée.
@@ -175,4 +188,6 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - Un seul relais par session (pas de chaîne de rebonds).
 - Tunnels : TCP du PC vers la cible seulement (pas de `-R` ni de `-D`).
 - Synchronisation : du PC vers la cible seulement, sans liste d'exclusions. Des fichiers créés côté cible entre la comparaison et l'envoi ne sont pas revus.
+- VNC : le TLS sans certificat demande un serveur qui accepte TLS 1.2 (c'est le cas de TigerVNC). Pas de son, de transfert de fichiers ni de changement de taille de l'écran distant depuis Lucarne.
+- VNC : le protocole ne tient compte que des 8 premiers caractères du mot de passe (sauf `X509Plain`), et le presse-papiers se limite aux caractères d'Europe de l'Ouest.
 - Port série : testé avec un port simulé, **pas encore avec une vraie carte**. Pas de transfert de fichiers (XMODEM…), pas d'écho local, et un long collage part sans pause entre les lignes : sans contrôle de flux, une cible lente (U-Boot) peut en perdre une partie.

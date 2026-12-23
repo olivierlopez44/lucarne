@@ -25,6 +25,9 @@ fn params(tab: &Tab) -> ConnectParams {
 }
 
 pub(super) fn begin_connect(tab: &mut Tab) -> Task<Msg> {
+    if tab.vnc.is_some() {
+        return open_vnc(tab);
+    }
     if tab.session.auth == AuthMethod::Key && tab.session.key_path.trim().is_empty() {
         tab.files.conn = Conn::Failed("Aucune clé privée dans la session".to_string().into());
         return Task::none();
@@ -218,6 +221,9 @@ impl App {
                     if tab.files.remote().is_some_and(|r| r.is_closed()) {
                         mark_lost(tab, "connexion interrompue");
                     }
+                    if let Some(v) = &mut tab.vnc {
+                        v.wake();
+                    }
                     // Fichiers en édition : renvoi dès qu'ils changent sur le PC.
                     tasks.extend(poll_edits(tab));
                     if let Conn::Lost { attempts, last_try, in_flight, .. } = &mut tab.files.conn
@@ -225,7 +231,7 @@ impl App {
                             *attempts += 1;
                             *last_try = Instant::now();
                             *in_flight = true;
-                            tasks.push(reconnect(tab));
+                            tasks.push(if tab.vnc.is_some() { open_vnc(tab) } else { reconnect(tab) });
                         }
                 }
                 return Task::batch(tasks);
@@ -240,6 +246,9 @@ impl App {
             Msg::StopReconnect => {
                 if let Some(t) = self.active_tab() {
                     t.files.conn = Conn::Failed(ConnectError::Other("Reconnexion arrêtée".into()));
+                    if let Some(v) = &mut t.vnc {
+                        v.stop();
+                    }
                 }
             }
             other => unreachable!("message routé ailleurs : {other:?}"),

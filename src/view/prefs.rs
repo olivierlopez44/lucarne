@@ -177,7 +177,7 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         list,
         text("Dans le terminal, Ctrl+T, Ctrl+W, Ctrl+F et Suppr restent au shell : utilise alors Ctrl+Maj+T et Ctrl+Maj+W.").size(11).color(st::c().faint),
         st::caption("Composants libres"),
-        text("iced · iced_term / Alacritty (MIT) · russh (Apache-2.0) · serialport (MPL-2.0) · Inter, JetBrains Mono (OFL) · Lucide (ISC)").size(11.5).color(st::c().muted),
+        text("iced · iced_term / Alacritty (MIT) · russh (Apache-2.0) · serialport (MPL-2.0) · rustls (MIT) · Inter, JetBrains Mono (OFL) · Lucide (ISC)").size(11.5).color(st::c().muted),
         row![
             button(row![icon(ic::FOLDER_OPEN).size(13), text("Dossier de configuration").size(12.5)].spacing(6)).style(st::outline).padding([6, 12]).on_press(Msg::OpenConfigDir),
             button(row![icon(ic::REC).size(13), text("Dossier des journaux").size(12.5)].spacing(6)).style(st::outline).padding([6, 12]).on_press(Msg::OpenLogDir),

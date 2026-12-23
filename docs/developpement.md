@@ -15,6 +15,7 @@ Fonctionnement interne, compilation, installeurs et tests. Pour l'utilisation, v
 | Rebond | canal `direct-tcpip` de la connexion au relais |
 | Récupérer un dossier | `find` + `stat` (un seul appel, BusyBox compris) pour l'arborescence, puis `cat` de 4 fichiers à la fois |
 | Port série | `serialport`, sur un fil par onglet qui rouvre le port quand il revient |
+| Écran VNC | client RFB 3.3 à 3.8 maison (Raw, CopyRect, Hextile, Zlib, Tight, ZRLE), TLS par `rustls` avec certificat, et par un petit client TLS 1.2 maison sans certificat (`rustls` ne gère pas ce mode), dessiné dans un `canvas` d'iced ; l'image suivante n'est demandée qu'une fois la précédente affichée |
 | Terminal local | PTY du système (ConPTY sous Windows), via `iced_term` |
 | Suivre le `cd` du terminal | après chaque Entrée, un petit script lit `/proc` : le shell est le processus de la même connexion SSH qui a un terminal, et son dossier est `/proc/<programme au premier plan>/cwd` |
 
@@ -83,7 +84,7 @@ cargo test sudo            # seulement les tests dont le nom contient « sudo »
 cargo test -p iced_term    # ceux du terminal (dépendance modifiée)
 ```
 
-207 tests, répartis en plusieurs groupes :
+231 tests, répartis en plusieurs groupes :
 
 | Où | Quoi | Combien |
 |---|---|---|
@@ -91,18 +92,20 @@ cargo test -p iced_term    # ceux du terminal (dépendance modifiée)
 | `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
 | `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
 | `src/session.rs`, `src/serial.rs`, `src/sshconfig.rs`, `src/sshedit.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs`, `src/update.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible**, **port série** (débranché, repris, libéré ; pseudo-terminal sous Linux), **modification de `~/.ssh/config`** (reste du fichier identique à l'octet près, saisies piégées refusées), **mise à jour** (versions, empreinte exigée, remplacement du programme) | 52 |
-| `src/app/tests.rs`, `src/view/`, `src/fit.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer**, **onglet série**, **écran Dossier .ssh**, **bandeau de mise à jour**, **recherche dans le terminal, tunnels, synchronisation** | 67 |
+| `src/vnc/` | **Client VNC** face à un serveur simulé : mot de passe (comparé à OpenSSL), TLS, certificat inconnu ou changé, jamais de retour en clair en silence, **TLS sans certificat contre le vrai OpenSSL** (chaque chiffrement, données altérées), chaque encodage d'image, données quelconques sans plantage, clavier et souris | 14 |
+| `src/app/tests.rs`, `src/view/`, `src/fit.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer**, **onglet série**, **écran Dossier .ssh**, **bandeau de mise à jour**, **recherche dans le terminal, tunnels, synchronisation**, **onglet VNC** (questions, reconnexion, touches relâchées, souris) | 74 |
 | `tests/ssh.rs` | **Contre une vraie cible SSH sans SFTP** : clé, mot de passe, clé d'hôte inconnue ou changée, coupure, PTY, listage, envoi 3 Mo + MD5, binaire en cours d'exécution écrasé, refus diagnostiqué, sudo, **assistant clé**, **relevés de performances via SSH**, **récupération d'un dossier entier en parallèle** (MD5 comparé, dossier vide recréé, lien ignoré), **dossier root refusé puis récupéré via sudo**, **envoi de plusieurs éléments en un lot** (MD5 de chaque fichier, `md5sum` distant), **dossier du shell suivi** (`cd`, programme au premier plan), **connexion par un relais**, **300 petits fichiers par `tar`** dans les deux sens, **24 transferts annulés** sans dégât, **tunnel** (ouvert, refusé, port pris puis libéré), **synchronisation** (différences seulement, dossier root via sudo) | 27 |
+| `tests/vnc.rs` | **Contre un vrai TigerVNC** (`Xvnc`) : mot de passe refusé puis accepté, en clair, sous TLS et sous TLS sans certificat, empreinte identique à celle d'`openssl`, première image, clavier et souris | 3 |
 
 Les tests d'intégration ont besoin d'une cible de test. Le script la monte en local (Debian/Ubuntu, en root : conteneur ou VM jetable) :
 
 ```
 sudo bash tests/support/setup_target.sh
 source /tmp/lucarne-target/env
-cargo test --test ssh
+cargo test --test ssh --test vnc
 ```
 
-Sans ces variables d'environnement, les tests d'intégration s'affichent « ignoré » et passent, pour que `cargo test` marche partout. La CI GitLab monte cette cible et lance **tous** les tests à chaque push.
+Sans ces variables d'environnement, les tests d'intégration s'affichent « ignoré » et passent, pour que `cargo test` marche partout. La CI monte cette cible et lance **tous** les tests à chaque push.
 
 La config des tests est isolée : la variable `LUCARNE_CONFIG_DIR` déplace le fichier des sessions. Elle sert aussi pour une version portable, par exemple sur une clé USB.
 
@@ -130,8 +133,9 @@ Ce test crée un dossier de test, envoie un fichier de 3 Mo (avec contrôle MD5)
 |---|---|
 | `src/remote/` | Connexion SSH et opérations sur la cible : `mod.rs` (connexion, listage, écritures, sudo), `transfer.rs` (envois, récupérations, MD5), `archive.rs` (dossiers par `tar`), `cwd.rs` (dossier du shell), `hosts.rs` (`known_hosts`), `keys.rs` (assistant clé), `sync.rs` (synchronisation d'un dossier), `tunnel.rs` (tunnels) |
 | `src/local.rs`, `session.rs`, `serial.rs`, `sshconfig.rs`, `sshedit.rs`, `snippets.rs`, `monitor.rs`, `history.rs`, `log.rs`, `rate.rs`, `update.rs` | Fichiers du PC, sessions et préférences, port série, import OpenSSH et modification de `config`, commandes favorites, performances, historique, journal, débit, mise à jour |
-| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `ssh`, `prefs`, `updates`) ; `state.rs` et `msg.rs` définissent les types |
-| `src/view/` | Affichage, un fichier par zone : barre latérale, terminal, fichiers, fiche, préférences, commandes, historique, performances |
+| `src/vnc/` | Client VNC : `mod.rs` (connexion, mot de passe, échanges), `tls.rs` (certificat retenu), `anon.rs` (TLS sans certificat), `decode.rs` (images) |
+| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `ssh`, `vnc`, `prefs`, `updates`) ; `state.rs` et `msg.rs` définissent les types |
+| `src/view/` | Affichage, un fichier par zone : barre latérale, terminal, fichiers, fiche, préférences, commandes, historique, performances, écran VNC |
 | `src/style.rs`, `src/fit.rs` | Thèmes et icônes, noms coupés avec « … » |
 
 Les modules `remote`, `local`, etc. forment la bibliothèque `lucarne`, testable sans fenêtre ; `app` et `view` forment l'exécutable.

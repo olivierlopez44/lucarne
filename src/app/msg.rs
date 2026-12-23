@@ -39,6 +39,8 @@ pub(crate) enum Ed {
     Tunnel(TunnelEd),
     /// Réglages du port série ; aucun : session SSH.
     Serial(Option<serial::Settings>),
+    /// Réglages de l'écran VNC.
+    Vnc(lucarne::vnc::Settings),
     Save,
     Cancel,
 }
@@ -121,6 +123,7 @@ pub(crate) enum Msg {
     ReplaceHostKey,
     /// État d'un tunnel : onglet, rang dans la session.
     Tunnel(u64, usize, remote::TunnelState),
+    Vnc(VncMsg),
     SerialEvent(u64, serial::Event),
     /// Libérer le port série (`true`) ou le reprendre.
     SerialPause(bool),

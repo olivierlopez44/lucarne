@@ -2,7 +2,7 @@
 
 use super::*;
 
-const F_KEYS: [iced::keyboard::key::Named; 12] = {
+pub(crate) const F_KEYS: [iced::keyboard::key::Named; 12] = {
     use iced::keyboard::key::Named::*;
     [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12]
 };
@@ -119,6 +119,11 @@ pub(super) fn shortcut(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers, 
     }
 }
 
+/// Raccourci que l'appli garde pour elle, même quand un écran VNC a le clavier.
+pub(crate) fn app_key(key: &iced::keyboard::Key, m: Modifiers) -> bool {
+    shortcut(key, m, true).is_some()
+}
+
 /// Champ de recherche du terminal.
 pub(crate) fn find_id() -> iced::widget::Id {
     iced::widget::Id::new("recherche-terminal")
@@ -132,6 +137,11 @@ pub(crate) fn search_id() -> iced::widget::Id {
 impl App {
     pub(super) fn on_shortcut(&mut self, sc: Shortcut) -> Task<Msg> {
         let n = self.tabs.len();
+        if let Some(v) = self.active_tab().and_then(|t| t.vnc.as_mut()) {
+            v.release();
+            // Le champ de recherche prend le clavier.
+            v.focused &= !matches!(sc, Shortcut::Search | Shortcut::Find);
+        }
         match sc {
             Shortcut::NewSession => return self.update(Msg::NewSession),
             Shortcut::LocalTerminal => return self.update(Msg::OpenLocalTerm),
@@ -220,7 +230,7 @@ impl App {
                 }
                 // 3. Raccourci d'une commande favorite de la session affichée.
                 if !self.snippets_open && self.editor.is_none()
-                    && let (Some(k), Some(t)) = (key_spec(&key, mods), self.active.and_then(|a| self.tabs.get(a))) {
+                    && let (Some(k), Some(t)) = (key_spec(&key, mods), self.active.and_then(|a| self.tabs.get(a)).filter(|t| t.vnc.is_none())) {
                         let hit = lucarne::snippets::for_session(&self.store.snippets, &t.session)
                             .into_iter()
                             .find(|x| lucarne::snippets::KeySpec::parse(&x.key).ok() == Some(k))

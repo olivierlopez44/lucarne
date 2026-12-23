@@ -57,6 +57,9 @@ pub struct Session {
     /// Session sur un port série : les champs SSH ne servent pas.
     #[serde(default)]
     pub serial: Option<crate::serial::Settings>,
+    /// Écran distant (VNC) au lieu d'une cible SSH.
+    #[serde(default)]
+    pub vnc: Option<crate::vnc::Settings>,
     /// Ports de la cible ouverts sur le PC pendant la connexion.
     #[serde(default)]
     pub tunnels: Vec<crate::remote::Tunnel>,
@@ -112,6 +115,7 @@ impl Session {
             follow_cd: false,
             jump: None,
             serial: None,
+            vnc: None,
             tunnels: vec![],
         }
     }
@@ -133,10 +137,15 @@ impl Session {
         }
     }
 
-    /// Où elle se connecte : `root@10.0.0.5:22`, ou `COM3 · 115200 8N1`.
+    pub fn is_ssh(&self) -> bool {
+        self.serial.is_none() && self.vnc.is_none()
+    }
+
+    /// Où elle se connecte : `root@10.0.0.5:22`, `10.0.0.5:5900` (VNC) ou `COM3 · 115200 8N1`.
     pub fn address(&self) -> String {
         match &self.serial {
             Some(s) => s.to_string(),
+            None if self.vnc.is_some() => format!("{}:{}", self.host, self.port),
             None => format!("{}@{}:{}", self.user, self.host, self.port),
         }
     }
@@ -379,7 +388,7 @@ impl Store {
         let Some(id) = s.jump else { return Ok(None) };
         match self.sessions.iter().find(|r| r.id == id) {
             None => Err("La session relais n'existe plus : choisis-en une autre dans la fiche".into()),
-            Some(r) if r.serial.is_some() => Err(format!("Le relais {} est un port série", r.label())),
+            Some(r) if !r.is_ssh() => Err(format!("Le relais {} n'est pas une session SSH", r.label())),
             Some(r) if r.jump.is_some() => Err(format!("Le relais {} passe lui-même par un relais : un seul est géré", r.label())),
             Some(r) => Ok(Some(r.clone())),
         }

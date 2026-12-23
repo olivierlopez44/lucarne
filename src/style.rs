@@ -270,6 +270,7 @@ pub mod ic {
     pub const PANEL_BOTTOM: char = '\u{e42c}';
     pub const EXPAND: char = '\u{e21d}';
     pub const FOLDER_SYNC: char = '\u{e4c9}';
+    pub const MONITOR: char = '\u{e11d}';
     pub const TUNNEL: char = '\u{e417}';
 }
 

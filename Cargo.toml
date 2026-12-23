@@ -1,6 +1,6 @@
 [package]
 name = "lucarne"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Terminal SSH et explorateur de fichiers pour cibles embarquées sans SFTP"
 license = "MIT"
@@ -30,24 +30,34 @@ appdata-paths = ["$APPDATA/lucarne"]
 depends = ["libxkbcommon0", "libfontconfig1", "libwayland-client0", "libx11-6", "libxcursor1", "libxrandr2", "libxi6"]
 
 [dependencies]
+aes = "0.9"
+cbc = "0.2"
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 directories = "6.0.0"
 getrandom = "0.3"
-iced = { version = "0.14", features = ["tokio", "image"] }
+iced = { version = "0.14", features = ["tokio", "image", "canvas"] }
 iced_term = "0.8"
+des = "0.9"
+num-bigint = "0.5"
+ring = "0.17"
+flate2 = "1.1"
 md-5 = "0.10"
 opener = { version = "0.9", features = ["reveal"] }
 rfd = "0.18.0"
 russh = { version = "0.66", default-features = false, features = ["flate2", "ring", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 ttf-parser = "0.25"
 serde_json = "1.0.157"
 sha2 = "0.11"
+socket2 = { version = "0.6", features = ["all"] }
 tar = { version = "0.4.47", default-features = false }
 tokio = { version = "1.54.2", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 toml = "1.2.3"
 serialport = { version = "4.10", default-features = false }
+zune-jpeg = "0.5"
 
 [build-dependencies]
 winresource = "0.1.34"

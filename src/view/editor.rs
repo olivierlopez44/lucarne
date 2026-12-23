@@ -47,11 +47,11 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
                 text(if is_new { "Nouvelle session" } else { "Modifier la session" })
                     .size(18)
                     .font(st::UI_SEMI),
-                text(if s.serial.is_some() { "Console sur un port série" } else { "Connexion SSH vers une cible" }).size(12.5).color(st::c().muted),
+                text(if s.serial.is_some() { "Console sur un port série" } else if s.vnc.is_some() { "Écran distant (VNC)" } else { "Connexion SSH vers une cible" }).size(12.5).color(st::c().muted),
             ]
             .spacing(4)
             .width(Length::Fill),
-            if s.serial.is_some() {
+            if !s.is_ssh() {
                 Element::from(Space::new())
             } else if is_new {
                 hint(
@@ -90,12 +90,20 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
 
     form = form.push(chips);
     if is_new {
-        let kind = |on: bool, label: &'static str, v: Option<Settings>| {
-            button(text(label).size(12.5)).style(st::segment(on)).padding([5, 12]).on_press_maybe((!on).then_some(Msg::Editor(Ed::Serial(v))))
+        let kind = |on: bool, label: &'static str, ed: Ed| {
+            button(text(label).size(12.5)).style(st::segment(on)).padding([5, 12]).on_press_maybe((!on).then_some(Msg::Editor(ed)))
         };
-        let serial = s.serial.is_some();
         form = form.push(
-            container(row![kind(!serial, "SSH", None), kind(serial, "Port série", Some(Settings::default()))].spacing(2)).padding(3).style(st::segment_box),
+            container(
+                row![
+                    kind(s.is_ssh(), "SSH", Ed::Serial(None)),
+                    kind(s.vnc.is_some(), "VNC", Ed::Vnc(Default::default())),
+                    kind(s.serial.is_some(), "Port série", Ed::Serial(Some(Settings::default()))),
+                ]
+                .spacing(2),
+            )
+            .padding(3)
+            .style(st::segment_box),
         );
     }
     if let Some(p) = &s.serial {
@@ -105,16 +113,22 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
         .push(
             row![
                 container(field("Hôte", input("192.168.1.50", &s.host, Ed::Host).font(st::MONO).into())).width(Length::Fill),
-                container(field("Port", input("22", &port_str, Ed::Port).font(st::MONO).into())).width(90),
+                container(field("Port", input(if s.vnc.is_some() { "5900" } else { "22" }, &port_str, Ed::Port).font(st::MONO).into())).width(90),
             ]
             .spacing(10),
         )
-        .push(field("Utilisateur", input("root", &s.user, Ed::User).font(st::MONO).into()))
-        .push(field("Authentification", auth.into()));
+        .push(field(
+            if s.vnc.is_some() { "Utilisateur (seulement si le serveur en demande un)" } else { "Utilisateur" },
+            input(if s.vnc.is_some() { "" } else { "root" }, &s.user, Ed::User).font(st::MONO).into(),
+        ));
+    if let Some(v) = &s.vnc {
+        return page(form.push(vnc_fields(v)).push(footer(s)));
+    }
+    form = form.push(field("Authentification", auth.into()));
 
     // Relais : une autre session, elle-même jointe en direct.
     let mut relays = vec![Relay { id: None, label: "Aucun (connexion directe)".into() }];
-    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none() && r.serial.is_none()).map(|r| Relay { id: Some(r.id), label: r.label() }));
+    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none() && r.is_ssh()).map(|r| Relay { id: Some(r.id), label: r.label() }));
     if relays.len() > 1 || s.jump.is_some() {
         let chosen = relays.iter().find(|r| r.id == s.jump).cloned();
         form = form.push(field(
@@ -271,6 +285,43 @@ fn tunnel_fields(s: &Session) -> Element<'static, Msg> {
         .align_y(Alignment::Center),
     )
     .into()
+}
+
+/// Sécurité d'un écran VNC.
+fn vnc_fields(v: &lucarne::vnc::Settings) -> Element<'_, Msg> {
+    let set = |v| Msg::Editor(Ed::Vnc(v));
+    let mut col = column![
+        text("Avec TLS (X509), Lucarne te montre l'empreinte du certificat au premier contact, puis vérifie que c'est toujours le même.").size(11.5).color(st::c().muted),
+        option(
+            v.plain,
+            "Accepter une connexion non chiffrée",
+            "Pour un serveur sans TLS : l'écran et ce que tu tapes circulent en clair. Sinon, Lucarne te le demandera.",
+            Ed::Vnc(lucarne::vnc::Settings { plain: !v.plain, ..v.clone() }),
+        ),
+        option(
+            v.anon,
+            "Accepter un TLS sans certificat",
+            "Pour un serveur TLSVnc : chiffré, mais rien ne prouve que c'est bien lui. Sinon, Lucarne te le demandera.",
+            Ed::Vnc(lucarne::vnc::Settings { anon: !v.anon, ..v.clone() }),
+        ),
+    ]
+    .spacing(10);
+    if let Some(f) = &v.cert {
+        col = col.push(
+            row![
+                column![
+                    text("Certificat retenu").size(11.5).font(st::UI_MEDIUM).color(st::c().muted),
+                    text(f).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::WordOrGlyph),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+                button(text("Oublier").size(12)).style(st::outline).padding([5, 10]).on_press(set(lucarne::vnc::Settings { cert: None, ..v.clone() })),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+    }
+    col.into()
 }
 
 /// Réglages d'un port série.

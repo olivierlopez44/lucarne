@@ -77,6 +77,8 @@ pub(crate) struct Tab {
     pub(crate) local: bool,
     /// Port série de l'onglet ; le lâcher ferme le port.
     pub(crate) serial: Option<serial::Link>,
+    /// Écran distant de l'onglet.
+    pub(crate) vnc: Option<Vnc>,
     /// Terminal affiché (gardé même après une coupure, pour l'historique).
     pub(crate) term: Option<iced_term::Terminal>,
     /// Le shell s'est terminé (exit) alors que la connexion est toujours là.
@@ -116,10 +118,11 @@ impl Tab {
     fn new(id: u64, session: Session, local: bool, files: Files) -> Self {
         Self {
             id,
-            broadcast_on: !local && session.serial.is_none(),
+            broadcast_on: !local && session.is_ssh(),
             session,
             local,
             serial: None,
+            vnc: None,
             term: None,
             shell_ended: false,
             secret_mem: String::new(),
@@ -192,6 +195,8 @@ pub(crate) enum Conn {
     SerialOpen,
     /// Port série laissé aux autres programmes.
     SerialFree,
+    /// Écran VNC connecté.
+    VncOpen,
 }
 
 #[derive(Default)]
