@@ -75,7 +75,8 @@ impl App {
             }
             Ed::Serial(v) => {
                 let scan = v.is_some() && s.serial.is_none();
-                if s.vnc.take().is_some() {
+                if s.is_screen() {
+                    (s.vnc, s.rdp) = (None, None);
                     let new = Session::new(s.id);
                     (s.port, s.user) = (new.port, new.user);
                 }
@@ -85,9 +86,15 @@ impl App {
                 }
             }
             Ed::Vnc(v) => {
-                s.serial = None;
+                (s.serial, s.rdp) = (None, None);
                 if s.vnc.replace(v).is_none() {
                     (s.port, s.user) = (lucarne::vnc::PORT, String::new());
+                }
+            }
+            Ed::Rdp(v) => {
+                (s.serial, s.vnc) = (None, None);
+                if s.rdp.replace(v).is_none() {
+                    (s.port, s.user) = (lucarne::rdp::PORT, String::new());
                 }
             }
             Ed::Cancel => self.editor = None,
@@ -102,10 +109,9 @@ impl App {
                     s.tunnels.clear();
                 }
                 // Autre machine : le certificat retenu n'est pas le sien.
-                if let Some(v) = &mut s.vnc
-                    && self.store.sessions.iter().any(|x| x.id == s.id && (&x.host, x.port) != (&s.host, s.port))
-                {
-                    v.cert = None;
+                if self.store.sessions.iter().any(|x| x.id == s.id && (&x.host, x.port) != (&s.host, s.port)) {
+                    s.vnc.iter_mut().for_each(|v| v.cert = None);
+                    s.rdp.iter_mut().for_each(|r| r.cert = None);
                 }
                 // Options qui s'appliquent tout de suite aux onglets ouverts.
                 let mut tasks = vec![];
@@ -297,7 +303,7 @@ impl App {
                     self.active = Some(self.tabs.len() - 1);
                     return task;
                 }
-                if tab.session.vnc.is_some() {
+                if tab.session.is_screen() {
                     tab.vnc = Some(Vnc::default());
                     let task = open_vnc(&mut tab);
                     self.tabs.push(tab);

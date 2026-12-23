@@ -53,6 +53,10 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 
 - **Écran distant VNC**, avec mot de passe, et chiffré par TLS si le serveur le permet. Le certificat est vérifié à chaque connexion ; le TLS sans certificat de TigerVNC (`TLSVnc`) marche aussi, après ton accord.
 
+**Nouveau dans la 0.6.0** :
+
+- **Bureau à distance RDP** (Windows, xrdp) dans un onglet, à la taille exacte de la fenêtre. Toujours chiffré, certificat vérifié à chaque connexion. Testé avec un serveur simulé, pas encore avec un vrai Windows.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images
@@ -107,6 +111,6 @@ Détails dans le [guide](docs/guide.md#sécurité-et-résilience).
 
 Lucarne est sous [licence MIT](LICENSE).
 
-L'application est écrite en Rust avec [iced](https://github.com/iced-rs/iced), [russh](https://github.com/Eugeny/russh) et une [version modifiée](docs/developpement.md#dépendance-modifiée) d'[iced_term](https://github.com/Harzu/iced_term) (MIT), qui s'appuie sur le moteur d'Alacritty.
+L'application est écrite en Rust avec [iced](https://github.com/iced-rs/iced), [russh](https://github.com/Eugeny/russh), [IronRDP](https://github.com/Devolutions/IronRDP) et une [version modifiée](docs/developpement.md#dépendance-modifiée) d'[iced_term](https://github.com/Harzu/iced_term) (MIT), qui s'appuie sur le moteur d'Alacritty.
 
 Polices intégrées : Inter et JetBrains Mono (OFL), Lucide (ISC). Leurs licences sont dans [assets/fonts](assets/fonts).

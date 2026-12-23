@@ -47,7 +47,7 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
                 text(if is_new { "Nouvelle session" } else { "Modifier la session" })
                     .size(18)
                     .font(st::UI_SEMI),
-                text(if s.serial.is_some() { "Console sur un port série" } else if s.vnc.is_some() { "Écran distant (VNC)" } else { "Connexion SSH vers une cible" }).size(12.5).color(st::c().muted),
+                text(if s.serial.is_some() { "Console sur un port série" } else if s.vnc.is_some() { "Écran distant (VNC)" } else if s.rdp.is_some() { "Bureau à distance (RDP)" } else { "Connexion SSH vers une cible" }).size(12.5).color(st::c().muted),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -98,6 +98,7 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
                 row![
                     kind(s.is_ssh(), "SSH", Ed::Serial(None)),
                     kind(s.vnc.is_some(), "VNC", Ed::Vnc(Default::default())),
+                    kind(s.rdp.is_some(), "RDP", Ed::Rdp(Default::default())),
                     kind(s.serial.is_some(), "Port série", Ed::Serial(Some(Settings::default()))),
                 ]
                 .spacing(2),
@@ -113,16 +114,21 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
         .push(
             row![
                 container(field("Hôte", input("192.168.1.50", &s.host, Ed::Host).font(st::MONO).into())).width(Length::Fill),
-                container(field("Port", input(if s.vnc.is_some() { "5900" } else { "22" }, &port_str, Ed::Port).font(st::MONO).into())).width(90),
+                container(field("Port", input(if s.vnc.is_some() { "5900" } else if s.rdp.is_some() { "3389" } else { "22" }, &port_str, Ed::Port).font(st::MONO).into())).width(90),
             ]
             .spacing(10),
         )
         .push(field(
-            if s.vnc.is_some() { "Utilisateur (seulement si le serveur en demande un)" } else { "Utilisateur" },
-            input(if s.vnc.is_some() { "" } else { "root" }, &s.user, Ed::User).font(st::MONO).into(),
+            if s.vnc.is_some() { "Utilisateur (seulement si le serveur en demande un)" } else if s.rdp.is_some() { "Utilisateur (DOMAINE\\nom pour un compte de domaine)" } else { "Utilisateur" },
+            input(if s.is_screen() { "" } else { "root" }, &s.user, Ed::User).font(st::MONO).into(),
         ));
     if let Some(v) = &s.vnc {
         return page(form.push(vnc_fields(v)).push(footer(s)));
+    }
+    if let Some(r) = &s.rdp {
+        let note = text("La connexion est toujours chiffrée. Lucarne te montre l'empreinte du certificat au premier contact, puis vérifie que c'est toujours le même. Le mot de passe est demandé à la connexion.");
+        form = form.push(note.size(11.5).color(st::c().muted)).push(r.cert.as_ref().map(|f| kept_cert(f, Ed::Rdp(Default::default()))));
+        return page(form.push(footer(s)));
     }
     form = form.push(field("Authentification", auth.into()));
 
@@ -289,7 +295,6 @@ fn tunnel_fields(s: &Session) -> Element<'static, Msg> {
 
 /// Sécurité d'un écran VNC.
 fn vnc_fields(v: &lucarne::vnc::Settings) -> Element<'_, Msg> {
-    let set = |v| Msg::Editor(Ed::Vnc(v));
     let mut col = column![
         text("Avec TLS (X509), Lucarne te montre l'empreinte du certificat au premier contact, puis vérifie que c'est toujours le même.").size(11.5).color(st::c().muted),
         option(
@@ -307,21 +312,25 @@ fn vnc_fields(v: &lucarne::vnc::Settings) -> Element<'_, Msg> {
     ]
     .spacing(10);
     if let Some(f) = &v.cert {
-        col = col.push(
-            row![
-                column![
-                    text("Certificat retenu").size(11.5).font(st::UI_MEDIUM).color(st::c().muted),
-                    text(f).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::WordOrGlyph),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-                button(text("Oublier").size(12)).style(st::outline).padding([5, 10]).on_press(set(lucarne::vnc::Settings { cert: None, ..v.clone() })),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
+        col = col.push(kept_cert(f, Ed::Vnc(lucarne::vnc::Settings { cert: None, ..v.clone() })));
     }
     col.into()
+}
+
+/// Certificat accepté pour cette machine, et bouton pour l'oublier.
+fn kept_cert(fingerprint: &str, forget: Ed) -> Element<'_, Msg> {
+    row![
+        column![
+            text("Certificat retenu").size(11.5).font(st::UI_MEDIUM).color(st::c().muted),
+            text(fingerprint).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+        button(text("Oublier").size(12)).style(st::outline).padding([5, 10]).on_press(Msg::Editor(forget)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// Réglages d'un port série.

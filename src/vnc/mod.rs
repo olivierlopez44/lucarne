@@ -4,7 +4,7 @@
 
 mod anon;
 mod decode;
-mod tls;
+pub(crate) mod tls;
 
 use decode::Screen;
 use iced::futures::{SinkExt, Stream};
@@ -48,6 +48,7 @@ pub struct Params {
 }
 
 /// Ce qui empêche la connexion ; les quatre premiers attendent une réponse.
+/// Commun au VNC et au RDP, comme [`Input`] et [`Event`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Problem {
     /// Mot de passe à saisir, ou refusé (réponse du serveur).
@@ -58,6 +59,8 @@ pub enum Problem {
     Anonymous(String),
     /// Rien n'est chiffré : à accepter explicitement.
     Plain(String),
+    /// Session fermée par le serveur (RDP) : se reconnecter tout seul en rouvrirait une.
+    Ended(String),
     Other(String),
 }
 
@@ -65,7 +68,7 @@ impl From<std::io::Error> for Problem {
     fn from(e: std::io::Error) -> Self {
         Problem::Other(match e.kind() {
             std::io::ErrorKind::UnexpectedEof => "le serveur a fermé la connexion".into(),
-            std::io::ErrorKind::ConnectionRefused => "rien n'écoute sur ce port (serveur VNC arrêté ?)".into(),
+            std::io::ErrorKind::ConnectionRefused => "rien n'écoute sur ce port (serveur arrêté ?)".into(),
             _ => e.to_string(),
         })
     }
@@ -79,8 +82,12 @@ impl From<String> for Problem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
-    /// Touche (keysym X11), enfoncée ou relâchée.
+    /// Touche enfoncée ou relâchée : keysym X11 (VNC), ou code clavier PC (RDP).
     Key(bool, u32),
+    /// Verr Maj sur ce PC, avant la touche qui suit (RDP).
+    Caps(bool),
+    /// Place disponible à l'écran (RDP).
+    Area(crate::rdp::Area),
     /// Boutons enfoncés (masque RFB) et position.
     Pointer(u8, u16, u16),
     Clipboard(String),
@@ -134,14 +141,18 @@ type Out = iced::futures::channel::mpsc::Sender<Event>;
 
 // ---------------------------------------------------------------- connexion
 
+pub(crate) async fn dial(host: &str, port: u16) -> std::io::Result<tokio::net::TcpStream> {
+    let s = tokio::net::TcpStream::connect((host, port)).await?;
+    s.set_nodelay(true)?;
+    // Câble débranché : sans cela, un écran immobile resterait affiché sans fin.
+    let alive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(10)).with_interval(Duration::from_secs(3)).with_retries(3);
+    socket2::SockRef::from(&s).set_tcp_keepalive(&alive)?;
+    Ok(s)
+}
+
 async fn connect(p: &Params) -> Result<Link, Problem> {
     let work = async {
-        let s = tokio::net::TcpStream::connect((p.host.as_str(), p.port)).await?;
-        s.set_nodelay(true)?;
-        // Câble débranché : sans cela, un écran immobile resterait affiché sans fin.
-        let alive = socket2::TcpKeepalive::new().with_time(Duration::from_secs(10)).with_interval(Duration::from_secs(3)).with_retries(3);
-        socket2::SockRef::from(&s).set_tcp_keepalive(&alive)?;
-        handshake(Box::new(s), p).await
+        handshake(Box::new(dial(&p.host, p.port).await?), p).await
     };
     tokio::time::timeout(HANDSHAKE, work).await.unwrap_or_else(|_| Err("pas de réponse du serveur VNC".to_string().into()))
 }
@@ -401,6 +412,21 @@ async fn read_loop<R: AsyncRead + Unpin>(mut r: R, screen: &mut Screen, size: &A
     }
 }
 
+/// Tout ce qui attend d'être envoyé ; rien quand l'onglet est fermé.
+pub(crate) async fn batch(rx: &mut UnboundedReceiver<Input>) -> Option<Vec<Input>> {
+    let mut todo = vec![rx.recv().await?];
+    while let Ok(x) = rx.try_recv() {
+        // Une souris rapide : seule la dernière position compte.
+        if let (Some(Input::Pointer(a, ..)), Input::Pointer(c, ..)) = (todo.last(), &x)
+            && a == c
+        {
+            todo.pop();
+        }
+        todo.push(x);
+    }
+    Some(todo)
+}
+
 async fn write_loop<W: AsyncWrite + Unpin>(mut w: W, mut rx: UnboundedReceiver<Input>, size: &AtomicU32) -> std::io::Error {
     let mut b = vec![0, 0, 0, 0];
     // 32 bits, couleurs sur 24, petit-boutiste : octets R, V, B, vide.
@@ -414,17 +440,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut w: W, mut rx: UnboundedReceiver<I
         }
         b.clear();
         // L'onglet est fermé : le flux va être lâché.
-        let Some(first) = rx.recv().await else { return std::future::pending().await };
-        let mut todo = vec![first];
-        while let Ok(x) = rx.try_recv() {
-            // Une souris rapide : seule la dernière position compte.
-            if let (Some(Input::Pointer(a, ..)), Input::Pointer(c, ..)) = (todo.last(), &x)
-                && a == c
-            {
-                todo.pop();
-            }
-            todo.push(x);
-        }
+        let Some(todo) = batch(&mut rx).await else { return std::future::pending().await };
         for x in todo {
             encode(x, size.load(Ordering::Relaxed), &mut b);
         }
@@ -453,6 +469,8 @@ fn encode(x: Input, size: u32, b: &mut Vec<u8>) {
             b.extend([3, (x == Input::Next) as u8, 0, 0, 0, 0]);
             b.extend(size.to_be_bytes());
         }
+        // RDP seulement.
+        Input::Caps(_) | Input::Area(_) => {}
     }
 }
 

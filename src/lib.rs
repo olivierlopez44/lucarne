@@ -7,6 +7,7 @@ pub mod local;
 pub mod log;
 pub mod monitor;
 pub mod rate;
+pub mod rdp;
 pub mod remote;
 pub mod serial;
 pub mod session;

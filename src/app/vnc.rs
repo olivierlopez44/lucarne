@@ -1,8 +1,10 @@
-//! Onglet VNC : connexion, questions (mot de passe, certificat, absence de
+//! Onglet VNC ou RDP : connexion, questions (mot de passe, certificat, absence de
 //! chiffrement), images, clavier et souris.
 
 use super::*;
+use iced::Size;
 use iced::widget::image;
+use lucarne::rdp::{self, Area};
 use lucarne::vnc::{self, Input, Params, Problem, Safety};
 
 #[derive(Debug, Clone)]
@@ -11,6 +13,9 @@ pub(crate) enum VncMsg {
     Event(u64, u32, vnc::Event),
     /// L'image est sur la carte graphique, prête à être dessinée.
     Shown(u64, u32, Result<image::Allocation, image::Error>),
+    /// Place de l'écran dans la fenêtre (RDP), puis avec l'échelle de Windows.
+    Room(u64, Size),
+    Scaled(u64, Size, f32),
     /// Clavier et souris ; un clic donne le clavier à l'écran distant.
     Input(Vec<Input>),
     /// Clic ailleurs.
@@ -44,7 +49,12 @@ pub(crate) struct Vnc {
     pub(crate) focused: bool,
     pub(crate) clipboard: Option<String>,
     pub(crate) problem: Option<Problem>,
+    /// Taille d'écran à demander au serveur RDP, et points réels par point de l'interface.
+    pub(crate) area: Option<(Area, f32)>,
 }
+
+/// Bord autour de l'écran, pour le liseré du clavier.
+pub(crate) const EDGE: f32 = 2.0;
 
 impl Vnc {
     fn send(&self, i: Input) {
@@ -81,7 +91,7 @@ impl Vnc {
 
 /// (Re)connecte l'onglet.
 pub(super) fn open_vnc(tab: &mut Tab) -> Task<Msg> {
-    let (Some(v), Some(settings)) = (&mut tab.vnc, &tab.session.vnc) else { return Task::none() };
+    let Some(v) = &mut tab.vnc else { return Task::none() };
     if !matches!(tab.files.conn, Conn::Lost { .. }) {
         tab.files.conn = Conn::Connecting;
     }
@@ -90,9 +100,19 @@ pub(super) fn open_vnc(tab: &mut Tab) -> Task<Msg> {
     v.problem = None;
     v.waiting = false;
     let s = &tab.session;
-    let p = Params { host: s.host.trim().into(), port: s.port, user: s.user.trim().into(), password: tab.secret_mem.clone(), settings: settings.clone() };
+    let (host, user, password) = (s.host.trim().to_string(), s.user.trim().to_string(), tab.secret_mem.clone());
     let (id, run) = (tab.id, v.run);
-    let (task, handle) = Task::run(vnc::session(p), move |e| Msg::Vnc(VncMsg::Event(id, run, e))).abortable();
+    let event = move |e| Msg::Vnc(VncMsg::Event(id, run, e));
+    let task = match (&s.vnc, &s.rdp) {
+        (Some(settings), _) => Task::run(vnc::session(Params { host, port: s.port, user, password, settings: settings.clone() }), event),
+        (_, Some(settings)) => {
+            // Pas encore affiché : `VncMsg::Scaled` s'en chargera.
+            let Some((area, _)) = v.area else { return Task::none() };
+            Task::run(rdp::session(rdp::Params { host, port: s.port, user, password, settings: settings.clone(), area }), event)
+        }
+        _ => return Task::none(),
+    };
+    let (task, handle) = task.abortable();
     v.task = Some(handle.abort_on_drop());
     task
 }
@@ -110,6 +130,10 @@ impl App {
                             tab.files.status = "Reconnecté".into();
                         }
                         tab.files.conn = Conn::VncOpen;
+                        // Fenêtre changée pendant la connexion.
+                        if let Some((a, _)) = v.area {
+                            v.send(Input::Area(a));
+                        }
                     }
                     vnc::Event::Frame(h) => return image::allocate(h).map(move |r| Msg::Vnc(VncMsg::Shown(id, run, r))),
                     vnc::Event::Clipboard(t) => v.clipboard = Some(t),
@@ -122,6 +146,10 @@ impl App {
                                 *c = Conn::Lost { attempts: 0, last_try: Instant::now(), in_flight: false, last_error: e };
                             }
                             (Problem::Other(e), c) => *c = Conn::Failed(e.into()),
+                            (Problem::Ended(e), c) => {
+                                v.problem = Some(Problem::Ended(e.clone()));
+                                *c = Conn::Failed(e.into());
+                            }
                             // Une question : on n'insiste pas tout seul.
                             (p, c) => {
                                 if matches!(p, Problem::Password(_)) {
@@ -146,6 +174,23 @@ impl App {
                 if active {
                     v.wake();
                 }
+            }
+            VncMsg::Room(id, size) => {
+                return iced::window::latest().and_then(iced::window::scale_factor).map(move |f| Msg::Vnc(VncMsg::Scaled(id, size, f)));
+            }
+            VncMsg::Scaled(id, size, window) => {
+                let scale = window * self.store.prefs.ui_scale;
+                let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return Task::none() };
+                let Some(v) = &mut tab.vnc else { return Task::none() };
+                // Le bandeau de reconnexion prend de la place : elle sera rendue.
+                if v.area.is_some() && matches!(tab.files.conn, Conn::Lost { .. }) {
+                    return Task::none();
+                }
+                let area = Area::new(size.width - 2.0 * EDGE, size.height - 2.0 * EDGE, scale);
+                if v.area.replace((area, scale)).is_none() {
+                    return open_vnc(tab);
+                }
+                v.send(Input::Area(area));
             }
             VncMsg::Pasted(id, text) => {
                 if let (Some(v), Some(t)) = (self.tabs.iter().find(|t| t.id == id).and_then(|t| t.vnc.as_ref()), text) {
@@ -178,7 +223,7 @@ impl App {
                     }
                     VncMsg::Release => v.release(),
                     VncMsg::CtrlAltDel => {
-                        let keys = [0xffe3, 0xffe9, 0xffff];
+                        let keys = if tab.session.rdp.is_some() { [0x1d, 0x38, 0xe053] } else { [0xffe3, 0xffe9, 0xffff] };
                         keys.iter().for_each(|k| v.send(Input::Key(true, *k)));
                         keys.iter().rev().for_each(|k| v.send(Input::Key(false, *k)));
                     }
@@ -200,17 +245,22 @@ impl App {
     fn accept_vnc(&mut self) -> Task<Msg> {
         let Some(i) = self.active else { return Task::none() };
         let Some(tab) = self.tabs.get_mut(i) else { return Task::none() };
-        let (Some(v), Some(s)) = (&tab.vnc, &mut tab.session.vnc) else { return Task::none() };
-        match &v.problem {
-            Some(Problem::Certificate { fingerprint, .. }) => s.cert = Some(fingerprint.clone()),
-            Some(Problem::Anonymous(_)) => (s.anon, s.cert) = (true, None),
-            Some(Problem::Plain(_)) => (s.plain, s.cert) = (true, None),
+        let Some(problem) = tab.vnc.as_ref().and_then(|v| v.problem.as_ref()) else { return Task::none() };
+        let address = tab.session.address();
+        let s = &mut tab.session;
+        match (problem, &mut s.vnc, &mut s.rdp) {
+            (Problem::Certificate { fingerprint, .. }, Some(s), _) => s.cert = Some(fingerprint.clone()),
+            (Problem::Certificate { fingerprint, .. }, _, Some(s)) => s.cert = Some(fingerprint.clone()),
+            (Problem::Anonymous(_), Some(s), _) => (s.anon, s.cert) = (true, None),
+            (Problem::Plain(_), Some(s), _) => (s.plain, s.cert) = (true, None),
             _ => return Task::none(),
         }
-        let s = s.clone();
         // Fiche modifiée depuis : la réponse ne vaut pas pour une autre machine.
-        if let Some(x) = self.store.sessions.iter_mut().find(|x| x.id == tab.session.id && x.address() == tab.session.address()) {
-            x.vnc = Some(s);
+        if let Some(x) = self.store.sessions.iter_mut().find(|x| x.id == s.id && x.address() == address) {
+            // Ni la fiche passée d'un protocole à l'autre.
+            if (x.vnc.is_some(), x.rdp.is_some()) == (s.vnc.is_some(), s.rdp.is_some()) {
+                (x.vnc, x.rdp) = (s.vnc.clone(), s.rdp.clone());
+            }
         }
         self.save_store();
         open_vnc(&mut self.tabs[i])

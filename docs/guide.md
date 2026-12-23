@@ -46,6 +46,14 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Presse-papiers** : « Envoyer le presse-papiers » donne celui du PC à la machine distante, « Copier » fait l'inverse. Rien n'est échangé tout seul.
 - L'image garde ses proportions et s'adapte à la fenêtre. Après une coupure, la dernière image reste affichée et Lucarne se reconnecte. Un onglet caché ne reçoit qu'une image par seconde.
 
+**Bureau à distance RDP** (« Nouvelle session » → « RDP »)
+- Ouvre une session sur un PC ou un serveur Windows, ou sur un Linux avec xrdp. Le serveur doit avoir le Bureau à distance activé, ce qui demande une édition Pro, Entreprise ou Serveur de Windows.
+- **Utilisateur** : `nom`, `DOMAINE\nom` ou `nom@domaine`. Pour un compte de la machine elle-même : `.\nom`. Le mot de passe est demandé à la connexion et gardé en mémoire seulement. Si le serveur n'exige pas l'authentification NLA, c'est sa propre page de connexion qui s'affiche.
+- **Toujours chiffré** : au premier contact, Lucarne montre l'empreinte SHA-256 du certificat, et n'envoie aucun mot de passe avant ta confirmation. S'il change ensuite, il te prévient.
+- **L'écran distant prend la taille de l'onglet**, et la suit quand tu redimensionnes la fenêtre : l'image reste nette. Si le serveur ne sait pas changer de taille, l'image est mise à l'échelle.
+- Clavier, Ctrl+Alt+Suppr et presse-papiers (texte seulement) : comme en VNC. La disposition du clavier est celle du PC.
+- Après une coupure ou un redémarrage de la machine, Lucarne se reconnecte. Si la session a été fermée ou reprise par quelqu'un d'autre, il s'arrête et le dit.
+
 **Dossier .ssh** (icône clé en bas de la barre latérale)
 - **Hôtes connus** : la liste de `known_hosts` (machine, type de clé, empreinte), avec recherche et suppression d'une ligne en deux clics. Les noms masqués par OpenSSH (`HashKnownHosts`) se retrouvent en tapant le nom exact, ou `nom:port`.
 - **Machines (config)** : ajouter, modifier ou retirer un `Host` de `~/.ssh/config`, avec une aide sous chaque champ, les clés du dossier et les relais proposés, et l'aperçu de ce qui sera écrit. Signale un nom déjà pris, une clé introuvable, un relais inconnu ou un réglage placé plus haut qui l'emporterait.
@@ -170,6 +178,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - Dans le terminal, seuls les liens `http(s)` et `mailto` s'ouvrent.
 - Clé d'hôte vérifiée à chaque connexion, relais compris.
 - VNC : certificat comparé à chaque connexion à celui que tu as accepté. Une fois un certificat retenu, Lucarne ne s'en passe plus sans te le demander. Sans certificat, une écoute du réseau ne donne rien, mais quelqu'un capable de se placer entre ton PC et la machine pourrait se faire passer pour elle : préfère `X509Vnc` hors d'un réseau de confiance. Les images reçues sont contrôlées avant d'être décodées.
+- RDP : même vérification du certificat à chaque connexion. L'ancien chiffrement de RDP, trop faible, est refusé.
 
 **Mises à jour**
 - Lucarne ne contacte GitHub que pour chercher et télécharger une version : aucune donnée sur toi ou tes cibles n'est envoyée.
@@ -190,4 +199,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - Synchronisation : du PC vers la cible seulement, sans liste d'exclusions. Des fichiers créés côté cible entre la comparaison et l'envoi ne sont pas revus.
 - VNC : le TLS sans certificat demande un serveur qui accepte TLS 1.2 (c'est le cas de TigerVNC). Pas de son, de transfert de fichiers ni de changement de taille de l'écran distant depuis Lucarne.
 - VNC : le protocole ne tient compte que des 8 premiers caractères du mot de passe (sauf `X509Plain`), et le presse-papiers se limite aux caractères d'Europe de l'Ouest.
+- RDP : testé avec un serveur simulé, **pas encore avec un vrai Windows ni xrdp**. Pas de son, d'imprimante, de disque partagé ni de copie de fichiers. Le curseur reste une flèche, et la touche Pause n'est pas transmise.
+- RDP : connexion par NTLM seulement. Un domaine qui impose Kerberos, un compte Microsoft Entra ou une ferme de serveurs ne marchent pas.
+- RDP : sous Linux, la disposition du clavier est déduite de la langue du système (`LANG`).
 - Port série : testé avec un port simulé, **pas encore avec une vraie carte**. Pas de transfert de fichiers (XMODEM…), pas d'écho local, et un long collage part sans pause entre les lignes : sans contrôle de flux, une cible lente (U-Boot) peut en perdre une partie.

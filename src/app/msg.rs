@@ -41,6 +41,8 @@ pub(crate) enum Ed {
     Serial(Option<serial::Settings>),
     /// Réglages de l'écran VNC.
     Vnc(lucarne::vnc::Settings),
+    /// Réglages du bureau à distance.
+    Rdp(lucarne::rdp::Settings),
     Save,
     Cancel,
 }

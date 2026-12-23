@@ -28,7 +28,7 @@ pub(crate) use msg::*;
 pub(crate) use snippets::{SnippetForm, snippet_name_id};
 pub(crate) use ssh::*;
 pub(crate) use state::*;
-pub(crate) use vnc::{Vnc, VncMsg};
+pub(crate) use vnc::{EDGE, Vnc, VncMsg};
 
 use connection::{begin_connect, open_serial, start_tunnels, mark_lost, session_params};
 use edit::{poll_edits, unsent_edits};

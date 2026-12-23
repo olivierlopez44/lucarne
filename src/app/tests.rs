@@ -1223,6 +1223,79 @@ fn vnc_touches_relachees_en_partant() {
     assert_eq!(got(), [Input::Clipboard("collé".into())]);
 }
 
+// ------------------------------------------------------------ RDP
+
+#[test]
+fn session_rdp_dans_la_fiche() {
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Vnc(Default::default())));
+    let _ = a.update(Msg::Editor(Ed::Rdp(Default::default())));
+    let _ = a.view();
+    let _ = a.update(Msg::Editor(Ed::Host("10.0.0.9".into())));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    let s = &a.store.sessions[0];
+    assert_eq!((s.label().as_str(), s.user.as_str(), s.vnc.is_some(), s.is_ssh()), ("10.0.0.9:3389", "", false, false));
+    let id = s.id;
+    a.store.sessions[0].rdp.as_mut().unwrap().cert = Some("AA".into());
+    let text = toml::to_string(&a.store).unwrap();
+    assert_eq!(toml::from_str::<Store>(&text).unwrap().sessions, a.store.sessions);
+    for (edit, kept) in [(Ed::User("LABO\\olivier".into()), true), (Ed::Host("10.0.0.8".into()), false)] {
+        let _ = a.update(Msg::EditSession(id));
+        let _ = a.view();
+        let _ = a.update(Msg::Editor(edit));
+        let _ = a.update(Msg::Editor(Ed::Save));
+        assert_eq!(a.store.sessions[0].rdp.as_ref().unwrap().cert.is_some(), kept, "le certificat suit la machine");
+    }
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.update(Msg::Editor(Ed::Serial(None)));
+    let s = a.editor.as_ref().unwrap();
+    assert_eq!((s.port, s.user.as_str(), s.is_ssh()), (22, "root", true));
+}
+
+#[test]
+fn rdp_taille_certificat_et_fin_de_session() {
+    use lucarne::vnc::{Event, Input, Problem};
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Key, "");
+    a.store.sessions[0].rdp = Some(Default::default());
+    let _ = a.update(Msg::Connect(id));
+    let tab = a.tabs[0].id;
+    let _ = a.view();
+    let run = |a: &App| a.tabs[0].vnc.as_ref().unwrap().run;
+    let room = |a: &mut App, w: f32| {
+        let _ = a.update(Msg::Vnc(VncMsg::Scaled(tab, iced::Size::new(w + 4.0, 604.0), 1.0)));
+    };
+    let before = run(&a);
+    assert!(matches!(a.tabs[0].files.conn, Conn::Connecting));
+    room(&mut a, 800.0);
+    assert_eq!(run(&a), before + 1, "la connexion attend de connaître la taille");
+    room(&mut a, 900.0);
+    assert_eq!(run(&a), before + 1, "elle ne repart pas si la fenêtre change");
+
+    vnc_event(&mut a, tab, Event::Closed(Problem::Certificate { fingerprint: "AA".into(), changed: false }));
+    let _ = a.update(Msg::Vnc(VncMsg::Accept));
+    assert_eq!(a.store.sessions[0].rdp.as_ref().unwrap().cert.as_deref(), Some("AA"));
+
+    let mut rx = vnc_open(&mut a, tab);
+    let mut got = || std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>();
+    let widths = |l: Vec<Input>| l.into_iter().map(|i| match i { Input::Area(x) => x.width, i => panic!("{i:?}") }).collect::<Vec<_>>();
+    assert_eq!(widths(got()), [900], "fenêtre changée pendant la connexion");
+    room(&mut a, 1000.0);
+    assert_eq!(widths(got()), [1000]);
+    let _ = a.update(Msg::Vnc(VncMsg::CtrlAltDel));
+    assert_eq!(got()[..3], [Input::Key(true, 0x1d), Input::Key(true, 0x38), Input::Key(true, 0xe053)]);
+
+    // Coupure : reconnexion. Fin voulue par le serveur : surtout pas, elle rouvrirait une session.
+    vnc_event(&mut a, tab, Event::Closed(Problem::Other("coupé".into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Lost { .. }));
+    room(&mut a, 700.0);
+    assert_eq!(a.tabs[0].vnc.as_ref().unwrap().area.unwrap().0.width, 1000, "le bandeau de reconnexion ne compte pas");
+    let _rx = vnc_open(&mut a, tab);
+    vnc_event(&mut a, tab, Event::Closed(Problem::Ended("session fermée".into())));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)));
+}
+
 // ------------------------------------------------------------ dossier .ssh
 
 fn ssh_app(name: &str) -> App {

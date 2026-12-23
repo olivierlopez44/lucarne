@@ -203,7 +203,7 @@ impl App {
         let confirm = self.confirm_delete_session == Some(s.id);
         let hovered = self.hovered_session == Some(s.id) || confirm;
 
-        let leading = container(icon(if s.serial.is_some() { ic::CPU } else if s.vnc.is_some() { ic::MONITOR } else { ic::SERVER }).size(14).color(if open { st::c().accent } else { st::c().muted }))
+        let leading = container(icon(if s.serial.is_some() { ic::CPU } else if s.is_screen() { ic::MONITOR } else { ic::SERVER }).size(14).color(if open { st::c().accent } else { st::c().muted }))
             .padding(7)
             .style(st::bg(if open { st::alpha(st::c().accent, 0.12) } else { st::c().surface }));
 

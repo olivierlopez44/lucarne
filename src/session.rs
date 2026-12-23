@@ -60,6 +60,9 @@ pub struct Session {
     /// Écran distant (VNC) au lieu d'une cible SSH.
     #[serde(default)]
     pub vnc: Option<crate::vnc::Settings>,
+    /// Bureau à distance (RDP) au lieu d'une cible SSH.
+    #[serde(default)]
+    pub rdp: Option<crate::rdp::Settings>,
     /// Ports de la cible ouverts sur le PC pendant la connexion.
     #[serde(default)]
     pub tunnels: Vec<crate::remote::Tunnel>,
@@ -116,6 +119,7 @@ impl Session {
             jump: None,
             serial: None,
             vnc: None,
+            rdp: None,
             tunnels: vec![],
         }
     }
@@ -138,14 +142,19 @@ impl Session {
     }
 
     pub fn is_ssh(&self) -> bool {
-        self.serial.is_none() && self.vnc.is_none()
+        self.serial.is_none() && !self.is_screen()
     }
 
-    /// Où elle se connecte : `root@10.0.0.5:22`, `10.0.0.5:5900` (VNC) ou `COM3 · 115200 8N1`.
+    /// Écran distant, VNC ou RDP.
+    pub fn is_screen(&self) -> bool {
+        self.vnc.is_some() || self.rdp.is_some()
+    }
+
+    /// Où elle se connecte : `root@10.0.0.5:22`, `10.0.0.5:5900` (VNC, RDP) ou `COM3 · 115200 8N1`.
     pub fn address(&self) -> String {
         match &self.serial {
             Some(s) => s.to_string(),
-            None if self.vnc.is_some() => format!("{}:{}", self.host, self.port),
+            None if self.is_screen() => format!("{}:{}", self.host, self.port),
             None => format!("{}@{}:{}", self.user, self.host, self.port),
         }
     }

@@ -1,12 +1,13 @@
-//! TLS du VNC. Les certificats de ces serveurs sont faits maison : comme pour
+//! TLS du VNC et du RDP. Les certificats de ces serveurs sont faits maison : comme pour
 //! une clé d'hôte SSH, on retient l'empreinte acceptée au premier contact.
 
-use super::{Io, Problem};
+use super::Problem;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Empreinte comme l'affiche `openssl x509 -fingerprint -sha256`.
 pub(super) fn fingerprint(cert: &[u8]) -> String {
@@ -40,7 +41,7 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-pub(super) async fn connect(io: Box<dyn Io>, host: &str, expected: Option<&str>) -> Result<tokio_rustls::client::TlsStream<Box<dyn Io>>, Problem> {
+pub(crate) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(io: S, host: &str, expected: Option<&str>) -> Result<tokio_rustls::client::TlsStream<S>, Problem> {
     // `ring` est déjà là pour SSH ; l'autre moteur demande un compilateur C et NASM.
     #[allow(deprecated)]
     let crypto = Arc::new(rustls::crypto::ring::default_provider());

@@ -77,7 +77,7 @@ pub(crate) struct Tab {
     pub(crate) local: bool,
     /// Port série de l'onglet ; le lâcher ferme le port.
     pub(crate) serial: Option<serial::Link>,
-    /// Écran distant de l'onglet.
+    /// Écran distant de l'onglet, VNC ou RDP.
     pub(crate) vnc: Option<Vnc>,
     /// Terminal affiché (gardé même après une coupure, pour l'historique).
     pub(crate) term: Option<iced_term::Terminal>,
@@ -195,7 +195,7 @@ pub(crate) enum Conn {
     SerialOpen,
     /// Port série laissé aux autres programmes.
     SerialFree,
-    /// Écran VNC connecté.
+    /// Écran VNC ou RDP connecté.
     VncOpen,
 }
 
