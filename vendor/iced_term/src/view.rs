@@ -879,6 +879,9 @@ mod tests {
         TerminalView { term: &term }.handle_keyboard_event(&mut state, &mut clip, &press("c"));
         assert_eq!(clip.0, "un\ndeux", "rien de sélectionné : presse-papiers gardé");
 
+        // Taille donnée avant le texte : sinon l'écran (50 lignes) rétrécit à 2
+        // lignes au premier appel, et le résultat dépend de qui passe avant.
+        term.handle(crate::terminal::Command::ProxyToBackend(Command::Resize(Some(Size::new(800.0, 600.0)), None)));
         tx.send(b"ligne un\r\nligne deux\r\n".to_vec()).unwrap();
         for _ in 0..500 {
             if term.search("ligne un", crate::SearchStep::Stay).1 == 1 {
