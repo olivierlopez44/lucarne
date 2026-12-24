@@ -145,10 +145,24 @@ pub fn looks_dangerous(cmd: &str) -> bool {
     let c = cmd.to_lowercase();
     let c = c.split_whitespace().collect::<Vec<_>>().join(" ");
     WORDS.iter().any(|w| contains_word(&c, w))
-        || c.contains("rm -rf /") && !c.contains("rm -rf /tmp")
+        || removes_tree(cmd)
         || c.contains("dd ") && c.contains("of=/dev/")
         || c.contains("> /dev/mmcblk")
         || c.contains("> /dev/sd")
+}
+
+/// `rm` récursif sur un chemin absolu hors de `/tmp/`, quel que soit l'ordre des
+/// options (`-fr`, `-r -f`…) et la place dans la ligne.
+fn removes_tree(cmd: &str) -> bool {
+    cmd.split([';', '&', '|', '\n', '(', ')']).any(|c| {
+        let args: Vec<&str> = c.split_whitespace().skip_while(|w| w.rsplit('/').next() != Some("rm")).skip(1).collect();
+        let recursive = |a: &&str| *a == "--recursive" || (a.starts_with('-') && !a.starts_with("--") && a.contains(['r', 'R']));
+        let outside = |a: &&str| {
+            let a = a.trim_matches(['"', '\'']);
+            a.starts_with('/') && !a.starts_with("/tmp/")
+        };
+        args.iter().any(recursive) && args.iter().any(outside)
+    })
 }
 
 fn contains_word(hay: &str, w: &str) -> bool {
@@ -241,9 +255,6 @@ impl KeySpec {
             }
             if spec.ctrl && spec.shift && RESERVED_CTRL_SHIFT.contains(&c) {
                 return Err(format!("Ctrl+Maj+{} est déjà utilisé par Lucarne.", c.to_ascii_uppercase()));
-            }
-            if c.is_ascii_digit() && spec.alt {
-                // AltGr = Ctrl+Alt sur Windows, et les chiffres demandent Maj en AZERTY.
             }
         }
         Ok(spec)
@@ -383,10 +394,10 @@ mod tests {
 
     #[test]
     fn commandes_dangereuses() {
-        for c in ["shutdown -h now", "sudo reboot", "poweroff", "dd if=img of=/dev/mmcblk0 bs=1M", "rm -rf /", "fw_setenv bootcmd x", "  HALT ", "/sbin/reboot -f"] {
+        for c in ["shutdown -h now", "sudo reboot", "poweroff", "dd if=img of=/dev/mmcblk0 bs=1M", "rm -rf /", "rm -fr /etc", "sudo rm -r -f '/opt/app'", "rm -rf /tmp/x; rm -rf /", "/bin/rm --recursive /data", "fw_setenv bootcmd x", "  HALT ", "/sbin/reboot -f"] {
             assert!(looks_dangerous(c), "{c}");
         }
-        for c in ["uptime", "cat /var/log/reboot.log", "rm -rf /tmp/build", "systemctl status shutdown-guard", "ls -l /dev/mmcblk0"] {
+        for c in ["uptime", "cat /var/log/reboot.log", "rm -rf /tmp/build", "rm -rf build", "rm -f /etc/x.lock", "rm -r /tmp/a && ls /", "systemctl status shutdown-guard", "ls -l /dev/mmcblk0"] {
             assert!(!looks_dangerous(c), "{c}");
         }
         assert!(snip(1, "", "reboot", Scope::Toutes).needs_confirm());

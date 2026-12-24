@@ -148,6 +148,9 @@ fn at_risk(tab: &Tab) -> Option<String> {
     if let Some((label, _)) = &tab.files.transfer {
         v.push(format!("transfert en cours ({label})"));
     }
+    if !tab.files.queue.is_empty() {
+        v.push(format!("{} envoi(s) en attente", tab.files.queue.len()));
+    }
     if !tab.files.upload_ask.is_empty() {
         v.push("envoi en attente de réponse".into());
     }
@@ -158,16 +161,24 @@ fn at_risk(tab: &Tab) -> Option<String> {
 impl App {
     /// Lignes affichées avant de confirmer une fermeture.
     pub(crate) fn closing_risks(&self) -> Vec<String> {
-        self.tabs.iter().filter(|t| !matches!(self.closing, Some(Closing::Tab(id)) if id != t.id)).filter_map(at_risk).collect()
+        let tabs = self.tabs.iter().filter(|t| !matches!(self.closing, Some(Closing::Tab(id)) if id != t.id)).filter_map(at_risk);
+        let form = !matches!(self.closing, Some(Closing::Tab(_))) && self.form_changed();
+        tabs.chain(form.then(|| "fiche modifiée, pas encore enregistrée".into())).collect()
     }
 
     fn close_tab(&mut self, i: usize) {
         let tab = self.tabs.remove(i);
         stop_log(&tab);
+        self.keep_work |= !unsent_edits(&tab).is_empty();
         if let Some(r) = tab.files.remote() {
             tokio::spawn(async move { r.close().await });
         }
-        self.active = if self.tabs.is_empty() { None } else { Some(i.min(self.tabs.len() - 1)) };
+        // L'onglet affiché le reste quand on en ferme un autre.
+        self.active = match (self.active, self.tabs.len()) {
+            (_, 0) => None,
+            (Some(a), _) if a > i => Some(a - 1),
+            (a, n) => a.map(|a| a.min(n - 1)),
+        };
     }
 
     fn quit(&mut self) -> Task<Msg> {
@@ -178,12 +189,14 @@ impl App {
             self.notify(format!("Erreur : redémarrage impossible : {e}"));
             return Task::none();
         }
+        self.close_screens(); // préférences encore ouvertes : enregistrées
         for t in &self.tabs {
             stop_log(t);
         }
         // Les copies de travail contiennent des fichiers de la cible : on ne
         // les laisse que si une modification n'est pas partie.
-        if self.tabs.iter().all(|t| unsent_edits(t).is_empty())
+        if !self.keep_work
+            && self.tabs.iter().all(|t| unsent_edits(t).is_empty())
             && let Ok(d) = local::work_dir()
         {
             let _ = std::fs::remove_dir_all(d);
@@ -227,7 +240,6 @@ impl App {
                 // Copie modifiable : rien n'est enregistré avant « Enregistrer ».
                 if let Some(src) = self.store.sessions.iter().find(|s| s.id == id).cloned() {
                     self.close_screens();
-                    self.key_assist = KeyAssist::default();
                     let mut copy = src;
                     copy.id = self.store.next_id();
                     copy.name = format!("{} (copie)", copy.label());
@@ -239,7 +251,6 @@ impl App {
             }
             Msg::EditSession(id) => {
                 self.close_screens();
-                self.key_assist = KeyAssist::default();
                 self.editor = self.store.sessions.iter().find(|s| s.id == id).cloned();
                 if self.editor.as_ref().is_some_and(|s| s.serial.is_some()) {
                     return scan_ports();
@@ -317,7 +328,8 @@ impl App {
                 } else {
                     Task::none()
                 };
-                let task = Task::batch([connect, list_local(&tab, tab.files.local_dir.clone())]);
+                let dir = tab.files.local_dir.clone();
+                let task = Task::batch([connect, list_local(&mut tab, dir)]);
                 self.tabs.push(tab);
                 self.active = Some(self.tabs.len() - 1);
                 return task;
@@ -330,7 +342,8 @@ impl App {
                 let mut tab = Tab::local(self.new_id(), session, home);
                 let term_id = self.new_id();
                 let focus = start_local_shell(&mut tab, term_id, &self.store.prefs, &self.store.snippets);
-                let task = Task::batch([focus, list_local(&tab, tab.files.local_dir.clone())]);
+                let dir = tab.files.local_dir.clone();
+                let task = Task::batch([focus, list_local(&mut tab, dir)]);
                 self.tabs.push(tab);
                 self.active = Some(self.tabs.len() - 1);
                 return task;
@@ -345,24 +358,24 @@ impl App {
                 }
                 self.active = Some(i);
                 self.editor = None;
-                if let Some(term) = self.tabs.get(i).and_then(|t| t.term.as_ref()) {
-                    return iced_term::TerminalView::focus(term.widget_id().clone());
-                }
+                return self.focus_terminal();
             }
             Msg::CloseTab(i) => {
                 let Some(tab) = self.tabs.get(i) else { return Task::none() };
                 if at_risk(tab).is_some() {
                     self.closing = Some(Closing::Tab(tab.id));
+                    return self.unfocus();
                 } else {
                     self.close_tab(i);
                 }
             }
             Msg::CloseWindow => {
-                if self.tabs.iter().any(|t| at_risk(t).is_some()) {
-                    self.closing = Some(Closing::Window);
-                } else {
+                self.closing = Some(Closing::Window);
+                if self.closing_risks().is_empty() {
+                    self.closing = None;
                     return self.quit();
                 }
+                return self.unfocus();
             }
             Msg::CloseConfirm(yes) => match (self.closing.take(), yes) {
                 (Some(Closing::Window), true) => return self.quit(),
@@ -371,7 +384,10 @@ impl App {
                         self.close_tab(i);
                     }
                 }
-                _ => self.restart = false,
+                _ => {
+                    self.restart = false;
+                    return self.focus_terminal();
+                }
             },
             Msg::KeyAssistPw(v) => self.key_assist.password = v,
             Msg::KeyAssistRun => {
@@ -387,6 +403,11 @@ impl App {
                     PathBuf::from(remote::expand_home(s.key_path.trim()))
                 };
                 let relay = match self.store.relay(s) {
+                    Ok(Some(r)) if r.auth == AuthMethod::Password => {
+                        let e = format!("Le relais « {} » demande un mot de passe : installe d'abord une clé sur lui", r.label());
+                        self.key_assist.result = Some(Err(e));
+                        return Task::none();
+                    }
                     Ok(r) => r.map(|r| session_params(&r, String::new(), None)),
                     Err(e) => {
                         self.key_assist.result = Some(Err(e));
@@ -395,15 +416,14 @@ impl App {
                 };
                 let with_password = Session { auth: AuthMethod::Password, ..s.clone() };
                 let target = session_params(&with_password, std::mem::take(&mut self.key_assist.password), relay);
-                self.key_assist.busy = true;
                 self.key_assist.result = None;
-                return Task::perform(
-                    async move { remote::install_key(target, &key).await.map(|_| key.display().to_string()) },
-                    Msg::KeyAssistDone,
-                );
+                let work = async move { remote::install_key(target, &key).await.map(|_| key.display().to_string()) };
+                let (task, handle) = Task::perform(work, Msg::KeyAssistDone).abortable();
+                self.key_assist.task = Some(handle.abort_on_drop());
+                return task;
             }
             Msg::KeyAssistDone(res) => {
-                self.key_assist.busy = false;
+                self.key_assist.task = None;
                 if let (Ok(path), Some(s)) = (&res, self.editor.as_mut()) {
                     s.key_path = path.clone();
                     s.auth = AuthMethod::Key;

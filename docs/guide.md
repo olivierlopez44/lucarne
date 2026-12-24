@@ -66,7 +66,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Glisser-déposer interne** d'un panneau à l'autre, dans les deux sens. Une vignette suit le curseur et la zone d'arrivée s'allume.
 - **Double-clic** sur un fichier du PC : il est envoyé dans le dossier courant de la cible. Double-clic sur un fichier de la cible : il est récupéré dans le dossier PC du bas.
 - Si un fichier existe déjà, sur le PC **ou sur la cible**, l'appli demande avant de le remplacer.
-- **Annuler** : la croix à côté de la progression arrête le transfert et ce qui attend. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens.
+- **Annuler** : la croix à côté de la progression arrête le transfert et ce qui attend. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens. Pendant une connexion, « Annuler » l'abandonne.
 - **Synchroniser un dossier** (icône dossier avec deux flèches, à droite de « Ce PC ») : compare le dossier ouvert côté PC avec celui ouvert côté cible, sous-dossiers compris, et montre ce qui est nouveau (`+`) ou modifié (`~`). « Envoyer » n'envoie que ces fichiers, vérifiés par MD5.
   - La comparaison porte sur la taille, puis sur le MD5 à taille égale. Sans `md5sum` sur la cible, les fichiers de même taille sont renvoyés.
   - **Rien n'est supprimé sur la cible** : les fichiers qu'elle est seule à avoir restent, et leur nombre est affiché. Ses liens symboliques ne sont pas remplacés.
@@ -74,24 +74,24 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - Un fichier de la cible glissé **hors de la fenêtre** part vers l'explorateur Windows ou le bureau.
 - **Dossiers de départ** (cible et PC) réglables dans la fiche. Avec l'option « Reprendre les derniers dossiers utilisés », activée par défaut, chaque session rouvre là où tu t'étais arrêté.
 - **Sélection multiple** dans les deux panneaux, comme dans l'Explorateur : Ctrl+clic ajoute ou retire, Maj+clic sélectionne une plage. Une sélection se glisse, s'envoie (« Envoyer (n) » côté PC), se récupère ou se supprime d'un coup. Si des fichiers existent déjà sur le PC, l'appli propose « Tout remplacer », « Garder les miens » ou « Annuler ».
-- **Modifier sur le PC** (icône crayon) : le fichier distant s'ouvre dans ton éditeur, et chaque enregistrement est renvoyé tout seul sur la cible, avec vérification MD5. La liste « En édition sur le PC » montre les fichiers suivis ; ✕ arrête le suivi.
+- **Modifier sur le PC** (icône crayon) : le fichier distant s'ouvre dans ton éditeur, et chaque enregistrement est renvoyé tout seul sur la cible, avec vérification MD5. La liste « En édition sur le PC » montre les fichiers suivis ; ✕ arrête le suivi. « non envoyé » : ta dernière modification n'est pas sur la cible (envoi raté, « Plus tard ») ; enregistre de nouveau pour réessayer, et ✕ demande alors un deuxième clic.
   - **Conflit** : avant chaque renvoi, le MD5 du fichier sur la cible est comparé à celui de la version ouverte. Si quelqu'un l'a modifié entre-temps, rien n'est envoyé et l'appli propose « Écraser », « Ouvrir leur version » (récupérée à côté de ta copie, `config.cible.ini`, pour comparer ; ton prochain enregistrement passera sans redemander) ou « Plus tard ».
  L'éditeur se choisit dans ⚙ Préférences (VS Code, Notepad++…). Par défaut, c'est le programme associé, ou le Bloc-notes s'il n'y en a pas.
-- Les envois qui **écrasent** un fichier gardent ses droits : un script ou un binaire reste exécutable, un `.conf` en 640 reste en 640. L'écriture passe par un `.part` renommé à la fin, donc ça marche aussi pour un binaire en cours d'exécution.
+- Les envois qui **écrasent** un fichier gardent ses droits : un script ou un binaire reste exécutable, un `.conf` en 640 reste en 640. L'écriture passe par une copie `.lucarne-part` renommée à la fin, donc ça marche aussi pour un binaire en cours d'exécution ; quand un fichier est remplacé, sa copie n'est lisible que par toi pendant l'envoi. Connecté en root, le propriétaire du fichier remplacé est gardé aussi. À travers un **lien symbolique**, c'est le fichier désigné qui est remplacé, et le lien reste.
 - **Refus de lecture ou d'écriture** (connecté en `admin`, dossier appartenant à `root`) : l'appli explique la cause (« tu es connecté en *admin*, ce dossier appartient à *root* ») et propose « Passer par sudo » pour cette connexion, « Toujours pour cette session » (option enregistrée dans la fiche) ou « Annuler ». L'action refusée est rejouée automatiquement : envoi, récupération, modification sur le PC, nouveau dossier, renommage ou suppression.
-  - Pour écrire via sudo, le fichier est envoyé dans un dossier temporaire de `/tmp` (MD5 vérifié), puis déplacé en root vers la bonne destination. S'il remplace un fichier, il garde ses droits et son propriétaire ; sinon, il prend le propriétaire du dossier. Le dossier temporaire est supprimé ensuite.
+  - Pour écrire via sudo, le fichier est envoyé dans un dossier temporaire de `/tmp` (MD5 vérifié), puis déplacé en root vers la bonne destination. S'il remplace un fichier, il garde ses droits et son propriétaire, y compris à l'intérieur d'un dossier envoyé ; sinon, il prend le propriétaire du dossier. Le dossier temporaire est supprimé ensuite.
   - Pour lire via sudo : `sudo cat`.
   - Mot de passe sudo : avec une session à mot de passe, le mot de passe de connexion est essayé d'abord. Sinon, l'appli le demande une fois et le garde en mémoire pour la connexion, jamais sur le disque. Il passe par l'entrée standard de sudo, jamais sur la ligne de commande.
   - La liste des dossiers n'utilise pas sudo.
 - Navigation : double-clic, ↑, barre de chemin
 - **Envoi par glisser-déposer** depuis l'explorateur, fichiers et dossiers, avec progression et file d'attente. Tout ce qui attend part en un seul lot.
-- **Récupération de dossiers entiers** : glisser un dossier de la cible vers « Ce PC » (ou vers l'Explorateur Windows), bouton Récupérer, clic droit « Récupérer le dossier dans le PC ». L'arborescence est recréée sur le PC, dossiers vides compris. Si le dossier existe déjà sur le PC, l'appli demande avant de fusionner. Les liens symboliques sont ignorés et comptés dans le message de fin. Sans panneau « Ce PC », l'appli demande le dossier de destination.
+- **Récupération de dossiers entiers** : glisser un dossier de la cible vers « Ce PC » (ou vers l'Explorateur Windows), bouton Récupérer, clic droit « Récupérer le dossier dans le PC ». L'arborescence est recréée sur le PC, dossiers vides compris. Si le dossier existe déjà sur le PC, l'appli demande avant de fusionner. Les liens symboliques sont ignorés et comptés dans le message de fin, comme les fichiers supprimés de la cible pendant la copie (journaux qui tournent). Sans panneau « Ce PC », l'appli demande le dossier de destination.
 - **Dossiers de petits fichiers par `tar`** : à partir de 8 fichiers de moins de 1 Mo en moyenne, un dossier passe en une seule archive `tar` au lieu de trois allers-retours par fichier. À l'envoi, l'archive est extraite dans un dossier temporaire à côté de la destination, vérifiée (nombre de fichiers), puis mise en place : les fichiers remplacés gardent leurs droits, et les MD5 sont comparés. Sans `tar` ou sans la place pour cette copie, Lucarne reprend tout seul fichier par fichier.
 - **Transferts en parallèle** : les fichiers d'un dossier, envoyé comme récupéré, ou d'une sélection de plusieurs éléments (« Envoyer (n) »), passent **4 à la fois**, chacun sur son propre canal de la même connexion SSH. Pour beaucoup de petits fichiers, les allers-retours (ouverture du canal, `cat`, `md5sum`) se recouvrent au lieu de s'additionner. Un sous-dossier illisible arrête la récupération avec le diagnostic habituel et la proposition sudo, au lieu de laisser une copie incomplète.
 - **Débit affiché** pendant le transfert, à côté du pourcentage : vitesse sur les 3 dernières secondes et temps restant (`45 % · 11.8 Mo/s · reste 12 s`). Le message de fin et l'historique donnent la **vitesse moyenne** (`… · MD5 vérifié ✓ · 10.4 Mo/s`).
 - **Vérification MD5** après chaque envoi : le MD5 est calculé pendant l'envoi et comparé à `md5sum` sur la cible. Si la cible n'a pas `md5sum`, l'envoi est signalé « non vérifié ».
 - **Noms interdits sous Windows** (`:`, `*`, `?`, `CON`, `aux.txt`, point final…) : à la récupération, le caractère gênant est remplacé par `_` et le message de fin indique combien de noms ont été adaptés. Deux noms qui ne diffèrent que par la casse (`A.txt`, `a.txt`) ne s'écrasent pas : le second devient `a~1.txt`.
-- Récupérer, renommer, nouveau dossier, supprimer (avec confirmation)
+- Récupérer, renommer (un nom déjà pris est refusé), nouveau dossier, supprimer (avec confirmation)
 
 - **Clic droit sur un fichier** — côté cible : Récupérer, Modifier sur le PC, Renommer (F2), Droits…, Copier le chemin, Supprimer (Suppr). Côté PC : Envoyer vers la cible, Ouvrir, Afficher dans l'explorateur, Copier le chemin.
 - **Droits…** : champ en ligne prérempli avec les droits actuels, octal (`755`) ou symbolique (`u+x`, `go-w`), sur un ou plusieurs fichiers. Passe par sudo si besoin, comme le reste.
@@ -100,10 +100,10 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 
 **Terminal**
 - **Recherche** (loupe au-dessus du terminal, ou **Ctrl+Maj+F**) dans tout l'historique affichable, sans tenir compte des majuscules si tu n'en tapes pas. Entrée ou ↑ remonte vers les résultats plus anciens, ↓ redescend. Échap ferme.
-- **Clic droit** : menu Copier (sélection) / Coller / Tout effacer (écran + historique)
+- **Clic droit** : menu Copier (sélection) / Coller / Tout effacer (écran + historique). Au clavier : **Ctrl+Maj+C** et **Ctrl+Maj+V**. Un texte de plusieurs lignes collé dans un shell récent attend Entrée au lieu de s'exécuter.
 - **Barre de défilement** fine à droite dès qu'il y a de l'historique ; on peut la glisser
 - Les noms trop longs (fichiers, sessions, onglets, chemins de l'historique) sont **coupés avec « … »** en gardant la fin et l'extension (`Mission.Imp…x264.mkv`) ; le nom complet s'affiche au survol
-- **Journal de session** (bouton ⊙ Journal au-dessus du terminal) : tout ce qui s'affiche est écrit dans un fichier texte, **une ligne = une heure** (`[2026-12-19 00:08:30] diffusion: vm 6821`). Couleurs et séquences d'échappement retirées, retours chariot (barres de progression) gérés. Un dossier par session, un fichier par démarrage : `Documents/Lucarne/journaux/<session>/<date>.log`. Badge **REC** sur l'onglet. Option « Enregistrer automatiquement chaque session » et dossier réglables dans ⚙ Préférences. Une reconnexion est notée dans le journal.
+- **Journal de session** (bouton ⊙ Journal au-dessus du terminal) : tout ce qui s'affiche est écrit dans un fichier texte, **une ligne = une heure** (`[2026-12-19 00:08:30] diffusion: vm 6821`). Couleurs et séquences d'échappement retirées, retours chariot (barres de progression) gérés. Un dossier par session, un fichier par démarrage : `Documents/Lucarne/journaux/<session>/<date>.log`. Badge **REC** sur l'onglet. Option « Enregistrer automatiquement chaque session » et dossier réglables dans ⚙ Préférences. Une reconnexion est notée dans le journal. Si l'écriture devient impossible (disque plein), le journal s'arrête et l'appli le dit.
 - Panneaux redimensionnables, largeurs mémorisées
 
 **Terminal local** (bouton « Terminal local » à côté de Diffusion, ou **Ctrl+Maj+L**)
@@ -152,6 +152,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 | Ctrl+Maj+L | Terminal local (shell du PC) |
 | Ctrl+W | Fermer l'onglet |
 | Ctrl+Tab / Ctrl+Maj+Tab | Onglet suivant / précédent |
+| Ctrl+Maj+C / Ctrl+Maj+V | Copier / coller dans le terminal |
 | Ctrl+F | Rechercher une session |
 | Ctrl+Maj+F | Rechercher dans le terminal |
 | F2 | Renommer (cible seulement) |
@@ -159,7 +160,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 | F5 | Actualiser cible + PC |
 | Ctrl+A | Tout sélectionner (dernier panneau cliqué) |
 | Ctrl + / Ctrl − / Ctrl 0 | Taille de l'interface (Ctrl+à en AZERTY) |
-| Échap | Fermer menu, boîte, fiche |
+| Échap | Fermer ce qui est devant : menu, boîte, fiche (une fiche modifiée reste ouverte) |
 | Tab / Maj+Tab | Champ suivant / précédent (hors terminal) |
 
 Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent au shell (nano, readline…) : utilise alors **Ctrl+Maj+T / W**, qui marchent partout. Pour chercher une session, clique d'abord hors du terminal.
@@ -168,8 +169,8 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 
 **Rien ne se perd**
 - Un fichier, envoyé ou récupéré, est écrit à côté de sa destination puis renommé une fois complet (taille vérifiée). Coupure, annulation ou disque plein : l'ancien reste intact.
-- `sessions.toml` et `known_hosts` sont remplacés d'un coup. Un `sessions.toml` illisible est mis de côté (`sessions.illisible-….toml`) et signalé, jamais écrasé.
-- Fermer la fenêtre ou un onglet demande confirmation si un transfert est en cours ou si une modification n'est pas partie. Une modification enregistrée dans l'éditeur **après** la fermeture n'est pas envoyée.
+- `sessions.toml` et `known_hosts` sont remplacés d'un coup. Un `sessions.toml` illisible est mis de côté (`sessions.illisible-….toml`) et signalé, jamais écrasé. Deux fenêtres de Lucarne ouvertes en même temps ne s'effacent pas leurs sessions.
+- Fermer la fenêtre ou un onglet demande confirmation si un transfert est en cours ou en attente, ou si une modification n'est pas partie. Une modification enregistrée dans l'éditeur **après** la fermeture n'est pas envoyée.
 - Après une coupure, le transfert interrompu est signalé (il n'est pas repris tout seul). Si l'authentification est refusée pendant une reconnexion, Lucarne attend 3 min entre deux essais pour ne pas faire bloquer le compte.
 
 **La cible n'est pas crue sur parole**

@@ -19,7 +19,7 @@ fn delete<'a>(confirm: bool, m: SshMsg) -> Element<'a, Msg> {
     if confirm {
         button(text("Supprimer").size(11)).style(st::danger_soft).padding([3, 7]).on_press(send(m)).into()
     } else {
-        button(icon(ic::TRASH).size(13)).style(st::ghost_danger).padding(5).on_press(send(m)).into()
+        hint(button(icon(ic::TRASH).size(13)).style(st::ghost_danger).padding(5).on_press(send(m)), "Supprimer").into()
     }
 }
 
@@ -35,7 +35,7 @@ pub(super) fn view_ssh(s: &SshScreen) -> Element<'_, Msg> {
         .spacing(4)
         .width(Length::Fill),
         hint(button(icon(ic::FOLDER_OPEN).size(14)).style(st::outline).padding([7, 10]).on_press(send(SshMsg::OpenDir)), "Ouvrir le dossier"),
-        button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(send(SshMsg::Close)),
+        hint(button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(send(SshMsg::Close)), "Fermer (Échap)"),
     ]
     .spacing(8)
     .align_y(Alignment::Center);

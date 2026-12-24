@@ -1,14 +1,25 @@
 use super::*;
-use super::{edit, files::click_select, keys::{key_spec, shortcut}, ops::sudo_for_parts};
-use iced::keyboard::Modifiers;
+use super::{edit, files::click_select, keys::{Shortcut, key_spec, shortcut}, ops::sudo_for_parts};
+use iced::keyboard::{Key, Modifiers, key::Named};
+use lucarne::remote::{connect, trust_host};
 
-/// Isole la configuration dans un dossier temporaire (jamais celle de l'utilisateur).
+#[allow(dead_code)]
+#[path = "../remote/testutil.rs"]
+mod testutil;
+
+/// Isole la configuration et le dossier personnel (`~/.ssh/known_hosts`) dans
+/// un dossier temporaire : jamais ceux de l'utilisateur.
 fn app() -> App {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let d = std::env::temp_dir().join(format!("lucarne-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
         // Sûr : fait une seule fois, avant toute lecture.
-        unsafe { std::env::set_var("LUCARNE_CONFIG_DIR", d) };
+        unsafe {
+            std::env::set_var("LUCARNE_CONFIG_DIR", &d);
+            std::env::set_var("USERPROFILE", &d);
+            std::env::set_var("HOME", &d);
+        }
     });
     let mut a = App::with_store(Store::default());
     // Jamais le vrai ~/.ssh.
@@ -323,11 +334,11 @@ fn ctrl_a_puis_suppr_demande_confirmation() {
     a.tabs[0].files.entries = entries(&["a", "b"]);
     let _ = a.update(Msg::RowPress(Pane::Remote, "a".into()));
     let _ = a.update(Msg::MouseUp);
-    let _ = a.update(Msg::Shortcut(Shortcut::SelectAll));
+    let _ = a.on_shortcut(Shortcut::SelectAll);
     assert_eq!(a.tabs[0].files.selected, ["a", "b"]);
-    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    let _ = a.on_shortcut(Shortcut::Delete);
     assert!(a.tabs[0].files.confirm_delete, "Suppr ne supprime pas directement");
-    let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+    let _ = a.on_shortcut(Shortcut::Escape);
     assert!(!a.tabs[0].files.confirm_delete);
 }
 
@@ -344,20 +355,20 @@ fn suppr_et_f2_ne_visent_jamais_la_cible_depuis_le_pc() {
     }
     // Onglet 2 : fichier du PC cliqué après celui de la cible.
     let _ = a.update(Msg::RowPress(Pane::Local, "pc".into()));
-    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
-    let _ = a.update(Msg::Shortcut(Shortcut::Rename));
+    let _ = a.on_shortcut(Shortcut::Delete);
+    let _ = a.on_shortcut(Shortcut::Rename);
     let f = &a.tabs[1].files;
     assert!(!f.confirm_delete && f.rename.is_none());
     assert!(a.toasts.last().unwrap().text.contains("Explorateur"));
     // Chaque onglet a son dernier panneau : l'autre vise toujours la cible.
     let _ = a.update(Msg::SelectTab(0));
-    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    let _ = a.on_shortcut(Shortcut::Delete);
     assert!(a.tabs[0].files.confirm_delete);
     let _ = a.update(Msg::SelectTab(1));
-    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    let _ = a.on_shortcut(Shortcut::Delete);
     assert!(!a.tabs[1].files.confirm_delete);
     let _ = a.update(Msg::RowPress(Pane::Remote, "cible".into()));
-    let _ = a.update(Msg::Shortcut(Shortcut::Delete));
+    let _ = a.on_shortcut(Shortcut::Delete);
     assert!(a.tabs[1].files.confirm_delete);
 }
 
@@ -369,9 +380,9 @@ fn onglet_suivant_en_boucle() {
         let _ = a.update(Msg::Connect(id));
     }
     assert_eq!(a.active, Some(2));
-    let _ = a.update(Msg::Shortcut(Shortcut::NextTab));
+    let _ = a.on_shortcut(Shortcut::NextTab);
     assert_eq!(a.active, Some(0));
-    let _ = a.update(Msg::Shortcut(Shortcut::PrevTab));
+    let _ = a.on_shortcut(Shortcut::PrevTab);
     assert_eq!(a.active, Some(2));
 }
 
@@ -379,10 +390,10 @@ fn onglet_suivant_en_boucle() {
 fn zoom_borne_et_reinitialise() {
     let mut a = app();
     for _ in 0..20 {
-        let _ = a.update(Msg::Shortcut(Shortcut::ZoomIn));
+        let _ = a.on_shortcut(Shortcut::ZoomIn);
     }
     assert_eq!(a.store.prefs.ui_scale, 1.8);
-    let _ = a.update(Msg::Shortcut(Shortcut::ZoomReset));
+    let _ = a.on_shortcut(Shortcut::ZoomReset);
     assert_eq!(a.store.prefs.ui_scale, 1.0);
     let _ = a.update(Msg::PrefTermFont(50.0));
     assert_eq!(a.store.prefs.term_font, 24.0);
@@ -437,7 +448,7 @@ fn clic_droit_selectionne_et_droits_preremplis() {
         Entry { name: "run.sh".into(), mode: Some(0o750), ..Default::default() },
         Entry { name: "b".into(), ..Default::default() },
     ];
-    let _ = a.update(Msg::ListCursor(Pane::Remote, Point::new(40.0, 80.0)));
+    *CURSOR.lock().unwrap() = Point::new(40.0, 80.0);
     let _ = a.update(Msg::FileMenuOpen(Pane::Remote, "run.sh".into()));
     assert_eq!(a.tabs[0].files.selected, ["run.sh"]);
     assert_eq!(a.file_menu.map(|m| (m.pane, m.at)), Some((Pane::Remote, Point::new(40.0, 80.0))));
@@ -507,6 +518,11 @@ fn journal_demarre_et_s_arrete() {
     a.tabs[0].log.lock().unwrap().as_mut().unwrap().feed(b"\x1b[32mhello\x1b[0m\r\n", "T").unwrap();
     let _ = a.update(Msg::ToggleLog);
     assert!(a.tabs[0].log_path.is_none());
+    // Arrêté par une erreur d'écriture : on le dit.
+    let _ = a.update(Msg::ToggleLog);
+    *a.tabs[0].log.lock().unwrap() = None;
+    let _ = a.update(Msg::Tick);
+    assert!(a.tabs[0].log_path.is_none() && a.tabs[0].files.status.contains("journal arrêté"));
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("début du journal") && text.contains("[T] hello") && text.contains("fin du journal"), "{text}");
 }
@@ -654,7 +670,7 @@ fn raccourci_lance_la_commande_avec_confirmation_si_dangereuse() {
     let sid = add_session(&mut a, AuthMethod::Password, "");
     let _ = a.update(Msg::Connect(sid));
     let id = snippet(&mut a, "Arrêt", "shutdown -h now", "toto", "F9");
-    let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+    let _ = a.on_shortcut(Shortcut::Escape);
     assert!(!a.snippets_open);
     let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
     assert_eq!(a.snippet_confirm, Some((id, 0)), "shutdown : confirmation d'office");
@@ -662,7 +678,7 @@ fn raccourci_lance_la_commande_avec_confirmation_si_dangereuse() {
     assert_eq!(a.snippet_confirm, None);
     // Commande sans danger : envoyée directement (ici pas de terminal → message d'erreur).
     let id2 = snippet(&mut a, "Uptime", "uptime", "", "Alt+U");
-    let _ = a.update(Msg::Shortcut(Shortcut::Escape));
+    let _ = a.on_shortcut(Shortcut::Escape);
     let _ = a.update(Msg::Key(Key::Character("u".into()), Modifiers::ALT, false));
     assert_eq!(a.snippet_confirm, None);
     assert!(a.toasts.last().unwrap().text.contains("pas de terminal"));
@@ -741,7 +757,7 @@ fn terminal_local_sans_connexion() {
     assert!(!t.broadcast_on, "hors diffusion");
     let _ = a.update(Msg::ToggleLog);
     assert!(a.tabs[0].log_path.is_none(), "pas de journal pour le terminal local");
-    let _ = a.update(Msg::Shortcut(Shortcut::LocalTerminal));
+    let _ = a.on_shortcut(Shortcut::LocalTerminal);
     assert_eq!(a.tabs.len(), 2);
     assert_eq!(crate::view::tab_label(&a.tabs, 1), "Ce PC (2)");
     let _ = a.update(Msg::Tick);
@@ -793,8 +809,17 @@ fn envoi_par_lot_une_ligne_d_historique_par_fichier() {
     let find = |n: &str| a.history.iter().find(|h| h.name == n).expect(n);
     assert_eq!((find("a.txt").remote_path.as_str(), find("a.txt").md5.as_deref()), ("/opt/app/a.txt", Some("0123")));
     assert_eq!((find("b.txt").remote_path.as_str(), find("b.txt").md5.as_deref()), ("/opt/app/b.txt", None));
-    let f = &a.tabs[0].files;
+    let f = &mut a.tabs[0].files;
     assert!(f.transfer.is_none() && f.current_upload.is_empty() && f.hashes.is_empty());
+
+    // Lot interrompu : ce qui est déjà en place n'est pas donné pour perdu.
+    f.transfer = Some(("↑ 2 éléments".into(), 0.5));
+    f.current_upload = vec!["C:/x/c.txt".into(), "C:/x/d.txt".into()];
+    f.hashes = vec![("C:/x/c.txt".into(), "4567".into())];
+    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Err("d.txt : No space left on device".into()))));
+    let ok = |n: &str| a.history.iter().find(|h| h.name == n).expect(n).ok;
+    assert_eq!((ok("c.txt"), ok("d.txt")), (true, false));
+    assert!(a.tabs[0].files.status.ends_with("No space left on device · 1 envoyé(s) sur 2"), "{}", a.tabs[0].files.status);
 }
 
 // ------------------------------------------------------------ conflits d'édition
@@ -807,6 +832,8 @@ fn with_edit(a: &mut App, base: &str) -> (u64, PathBuf) {
         remote_path: "/etc/config.ini".into(),
         local: local.clone(),
         stamp: None,
+        unsent: false,
+        abandon: false,
         uploading: true,
         saves: 0,
         base_md5: Some(base.into()),
@@ -1181,6 +1208,19 @@ fn vnc_coupure_reconnexion_et_messages_perimes() {
 }
 
 #[test]
+fn vnc_dialogue_de_fermeture_garde_le_clavier() {
+    let mut a = app();
+    let tab = vnc_tab(&mut a);
+    let _input = vnc_open(&mut a, tab);
+    connected(&mut a);
+    a.tabs[1].files.transfer = Some(("↑ gros.bin".into(), 0.4));
+    let _ = a.update(Msg::SelectTab(0));
+    a.tabs[0].vnc.as_mut().unwrap().focused = true;
+    let _ = a.update(Msg::CloseWindow);
+    assert!(a.closing.is_some() && !a.tabs[0].vnc.as_ref().unwrap().focused);
+}
+
+#[test]
 fn vnc_touches_relachees_en_partant() {
     use lucarne::vnc::Input;
     let mut a = app();
@@ -1197,7 +1237,7 @@ fn vnc_touches_relachees_en_partant() {
 
     press(&mut a);
     assert_eq!(got().len(), 2);
-    let _ = a.update(Msg::Shortcut(Shortcut::ZoomIn));
+    let _ = a.on_shortcut(Shortcut::ZoomIn);
     assert_eq!(got(), freed, "raccourci de l'appli");
     assert!(a.tabs[0].vnc.as_ref().unwrap().focused);
     press(&mut a);
@@ -1499,4 +1539,298 @@ fn synchronisation_affichee_puis_annulee() {
     a.tabs[0].files.sync = comparing();
     let _ = a.update(Msg::SyncReady(tab, Ok(Default::default())));
     assert!(a.tabs[0].files.sync.is_none() && a.tabs[0].files.status.starts_with("Déjà à jour"));
+}
+
+// ------------------------------------------------------------ audit
+
+/// Onglet connecté à une fausse cible SSH.
+async fn on_target(a: &mut App) -> u64 {
+    let home = std::env::home_dir().unwrap();
+    assert!(home.ends_with(format!("lucarne-ui-{}", std::process::id())), "jamais le vrai known_hosts : {}", home.display());
+    let tab = connected(a);
+    a.tabs[0].files.conn = Conn::Ready(testutil::fake_target().await.0);
+    tab
+}
+
+fn escape(a: &mut App, captured: bool) {
+    let _ = a.update(Msg::Key(Key::Named(Named::Escape), Modifiers::empty(), captured));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fichier_depose_pendant_une_recuperation_part_ensuite() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    a.tabs[0].files.cwd = "/tmp".into();
+    a.tabs[0].files.transfer = Some(("↓ gros.bin".into(), 0.5));
+    a.tabs[0].files.current_download = Some(Pending::Download(vec![]));
+    let _ = a.update(Msg::UploadPicked(Some(tab), vec!["C:/x/a.txt".into()]));
+    assert_eq!(a.tabs[0].files.queue.len(), 1);
+    assert!(a.closing_risks()[0].contains("1 envoi(s) en attente"), "{:?}", a.closing_risks());
+    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("gros.bin récupéré".into()))));
+    let f = &a.tabs[0].files;
+    assert!(f.queue.is_empty());
+    assert_eq!(f.transfer.as_ref().unwrap().0, "↑ a.txt");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn modification_du_pc_jamais_oubliee() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    let local = testutil::temp_dir("edition").join("config.ini");
+    std::fs::write(&local, "ma modification").unwrap();
+    a.tabs[0].files.edits.push(RemoteEdit {
+        remote_path: "/etc/config.ini".into(),
+        local: local.clone(),
+        stamp: None,
+        unsent: false,
+        abandon: false,
+        uploading: false,
+        saves: 0,
+        base_md5: Some("aa".into()),
+        sent_md5: None,
+        conflict: None,
+    });
+    // Envoi raté : la copie reste signalée à la fermeture.
+    assert_eq!(poll_edits(&mut a.tabs[0]).len(), 1);
+    let _ = a.update(Msg::EditTransfer(tab, local.clone(), Transfer::Finished(Err("No space left on device".into()))));
+    assert!(a.closing_risks()[0].contains("config.ini"), "envoi raté");
+    // Conflit, puis « Plus tard » (ici avec Échap).
+    a.tabs[0].files.edits[0].conflict = Some("bb".into());
+    escape(&mut a, false);
+    assert!(a.tabs[0].files.edits[0].conflict.is_none());
+    assert!(a.closing_risks()[0].contains("config.ini"), "plus tard");
+    // Coupure pendant la vérification : renvoyé à la reconnexion.
+    std::fs::write(&local, "encore une").unwrap();
+    assert_eq!(poll_edits(&mut a.tabs[0]).len(), 1);
+    let conn = std::mem::take(&mut a.tabs[0].files.conn);
+    let _ = a.update(Msg::EditChecked(tab, local.clone(), None));
+    a.tabs[0].files.conn = conn;
+    assert_eq!(poll_edits(&mut a.tabs[0]).len(), 1, "coupure");
+    // Arrivé sur la cible : plus rien à signaler.
+    let _ = a.update(Msg::EditTransfer(tab, local.clone(), Transfer::Finished(Ok("ok".into()))));
+    assert!(a.closing_risks().is_empty());
+
+    // « Arrêter de suivre » avec du travail non envoyé : deux clics.
+    a.tabs[0].files.edits[0].unsent = true;
+    let _ = a.update(Msg::EditStop(local.clone()));
+    assert!(local.exists() && a.tabs[0].files.edits.len() == 1);
+    let _ = a.view();
+    // Onglet fermé quand même : la copie survivra aussi à la fermeture de Lucarne.
+    let _ = a.update(Msg::CloseTab(0));
+    let _ = a.update(Msg::CloseConfirm(true));
+    assert!(a.tabs.is_empty() && a.keep_work);
+}
+
+#[test]
+fn fermer_un_autre_onglet_ne_change_pas_celui_affiche() {
+    let mut a = app();
+    for _ in 0..3 {
+        connected(&mut a);
+    }
+    let ids: Vec<u64> = a.tabs.iter().map(|t| t.id).collect();
+    let shown = |a: &App| a.active.map(|i| a.tabs[i].id);
+    let _ = a.update(Msg::SelectTab(1));
+    let _ = a.update(Msg::CloseTab(2));
+    assert_eq!(shown(&a), Some(ids[1]));
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!(shown(&a), Some(ids[1]));
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!(a.active, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fichiers_choisis_pour_un_onglet_vont_dans_cet_onglet() {
+    let mut a = app();
+    let first = on_target(&mut a).await;
+    connected(&mut a);
+    a.tabs[0].files.entries = entries(&["a.txt"]);
+    a.tabs[1].files.conn = Conn::Ready(a.tabs[0].files.remote().unwrap());
+    // Choix commencé dans l'onglet 0, terminé alors que l'onglet 1 est affiché.
+    assert_eq!(a.active, Some(1));
+    let _ = a.update(Msg::UploadPicked(Some(first), vec!["C:/x/a.txt".into()]));
+    assert_eq!((a.tabs[0].files.upload_ask.len(), a.tabs[1].files.queue.len()), (1, 0));
+    // Onglet fermé entre-temps : rien ne part ailleurs.
+    let _ = a.update(Msg::UploadPicked(Some(9999), vec!["C:/x/b.txt".into()]));
+    assert_eq!((a.tabs[0].files.queue.len(), a.tabs[1].files.queue.len()), (0, 0));
+}
+
+#[test]
+fn renommer_vise_le_fichier_de_depart() {
+    let mut a = app();
+    connected(&mut a);
+    a.tabs[0].files.cwd = "/etc".into();
+    a.tabs[0].files.entries = entries(&["a.txt", "passwd"]);
+    let click = |a: &mut App, n: &str| {
+        let _ = a.update(Msg::RowPress(Pane::Remote, n.into()));
+        let _ = a.update(Msg::MouseUp);
+    };
+    click(&mut a, "a.txt");
+    let _ = a.update(Msg::RenameStart);
+    let _ = a.update(Msg::RenameName("b.txt".into()));
+    click(&mut a, "passwd");
+    let _ = a.view();
+    assert_eq!(a.tabs[0].files.rename, Some(("/etc/a.txt".into(), "b.txt".into())));
+}
+
+#[test]
+fn listage_en_retard_ignore() {
+    let mut a = app();
+    let tab = connected(&mut a);
+    let f = &mut a.tabs[0].files;
+    let (slow, fast) = (f.listing.start(), f.listing.start());
+    let _ = a.update(Msg::Listed(tab, fast, Ok(("/etc".into(), entries(&["hosts"])))));
+    let _ = a.update(Msg::Listed(tab, slow, Ok(("/var/log".into(), entries(&["messages"])))));
+    let f = &a.tabs[0].files;
+    assert_eq!((f.cwd.as_str(), f.entries[0].name.as_str()), ("/etc", "hosts"));
+    assert!(!f.listing.pending());
+}
+
+#[test]
+fn coller_au_clavier_passe_par_le_meme_chemin_que_le_menu() {
+    let mut a = app();
+    connected(&mut a);
+    let (input, mut typed) = tokio::sync::mpsc::unbounded_channel();
+    let (_out, output) = tokio::sync::mpsc::unbounded_channel();
+    a.tabs[0].term = Some(iced_term::Terminal::new_remote(77, Default::default(), input, output));
+    let _ = a.update(Msg::Terminal(iced_term::Event::BackendCall(77, iced_term::BackendCommand::Paste("toto".into()))));
+    let RemoteInput::Data(sent) = typed.try_recv().unwrap() else { panic!("saisie attendue") };
+    assert_eq!(sent, b"toto");
+    assert_eq!(a.tabs[0].line.line(), None, "pas d'abréviation sur un texte collé");
+}
+
+#[test]
+fn echap_ferme_une_seule_chose_a_la_fois() {
+    let mut a = app();
+    let tab = connected(&mut a);
+    // Le dialogue de fermeture d'abord, même par-dessus une fiche ; il garde le clavier.
+    a.tabs[0].files.transfer = Some(("↑ gros.bin".into(), 0.4));
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!(a.closing, Some(Closing::Tab(tab)));
+    let _ = a.update(Msg::Key(key("t"), Modifiers::CTRL, false));
+    escape(&mut a, true);
+    assert!(a.closing.is_none() && a.editor.is_some());
+    // Fiche vide : fermée. Fiche commencée : gardée, avec un mot d'explication.
+    escape(&mut a, false);
+    assert!(a.editor.is_none());
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Host("10.1.2.3".into())));
+    escape(&mut a, false);
+    assert!(a.editor.is_some());
+    assert!(a.toasts.last().unwrap().text.starts_with("Fiche modifiée"));
+    let _ = a.update(Msg::Editor(Ed::Cancel));
+
+    // Commande favorite : pareil ; ✕ abandonne.
+    let id = snippet(&mut a, "Arrêt", "reboot", "", "F9");
+    a.snippet_form.as_mut().unwrap().content = iced::widget::text_editor::Content::with_text("reboot -f");
+    escape(&mut a, false);
+    assert!(a.snippets_open);
+    let _ = a.update(Msg::CloseSnippets);
+    assert!(!a.snippets_open);
+
+    // Préférences : F9 n'y prépare aucune commande, Suppr n'y vise aucun fichier.
+    a.tabs[0].files.entries = entries(&["a"]);
+    a.tabs[0].files.selected = vec!["a".into()];
+    let _ = a.update(Msg::OpenPrefs);
+    let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
+    let _ = a.update(Msg::Key(Key::Named(Named::Delete), Modifiers::empty(), false));
+    assert!(a.snippet_confirm.is_none() && !a.tabs[0].files.confirm_delete);
+    escape(&mut a, false);
+    assert!(!a.prefs_open);
+
+    // Commande à confirmer, puis demande sudo, puis case « Renommer ».
+    let _ = a.update(Msg::Key(Key::Named(Named::F9), Modifiers::empty(), false));
+    assert_eq!(a.snippet_confirm, Some((id, 0)));
+    a.tabs[0].files.sudo_ask = Some(Pending::Mkdir("/etc/x".into()));
+    let _ = a.update(Msg::RenameStart);
+    assert!(a.tabs[0].files.rename.is_some());
+    // Dans un champ, Échap arrive déjà pris : il ne ferme que la case de saisie.
+    escape(&mut a, true);
+    assert!(a.tabs[0].files.rename.is_none() && a.snippet_confirm.is_some());
+    escape(&mut a, false);
+    assert!(a.snippet_confirm.is_none() && a.tabs[0].files.sudo_ask.is_some());
+    escape(&mut a, false);
+    assert!(a.tabs[0].files.sudo_ask.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connexion_annulee_puis_reponse_en_retard() {
+    let mut a = app();
+    let tab = connected(&mut a);
+    a.tabs[0].files.conn = Conn::Connecting;
+    let _ = a.view();
+    assert!(a.tabs[0].files.connect_task.is_some());
+    let _ = a.update(Msg::CancelConnect);
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)) && a.tabs[0].files.connect_task.is_none());
+    let late = testutil::fake_target().await.0;
+    let _ = a.update(Msg::Connected(tab, Ok(late)));
+    assert!(matches!(a.tabs[0].files.conn, Conn::Failed(_)), "connexion annulée : la réponse est ignorée");
+    let _ = a.view();
+}
+
+#[test]
+fn assistant_cle_propre_a_chaque_fiche() {
+    let mut a = app();
+    let relay = add_session(&mut a, AuthMethod::Password, "");
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    a.store.sessions[1].jump = Some(relay);
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.update(Msg::KeyAssistPw("secret".into()));
+    // Relais à mot de passe : on le dit, au lieu d'essayer un mot de passe vide.
+    let _ = a.update(Msg::KeyAssistRun);
+    assert!(matches!(&a.key_assist.result, Some(Err(e)) if e.contains("relais")) && a.key_assist.task.is_none());
+    let _ = a.update(Msg::NewSession);
+    assert!(a.key_assist.password.is_empty() && a.key_assist.result.is_none());
+}
+
+#[test]
+fn fermer_avec_une_fiche_commencee_demande_confirmation() {
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Host("10.1.2.3".into())));
+    let _ = a.update(Msg::CloseWindow);
+    assert_eq!(a.closing, Some(Closing::Window));
+    assert!(a.closing_risks()[0].contains("fiche modifiée"));
+    let _ = a.update(Msg::CloseConfirm(false));
+    assert!(a.editor.is_some());
+}
+
+#[test]
+fn historique_l_effacement_se_reconfirme() {
+    let mut a = app();
+    let _ = a.update(Msg::OpenHistory);
+    let _ = a.update(Msg::HistoryClear);
+    assert!(a.history_confirm_clear);
+    let _ = a.update(Msg::CloseHistory);
+    let _ = a.update(Msg::OpenHistory);
+    assert!(!a.history_confirm_clear, "un clic oublié ne compte plus");
+}
+
+/// Windows ignore la casse : les deux fichiers s'écriraient l'un sur l'autre.
+#[cfg(windows)]
+#[test]
+fn recuperer_deux_noms_qui_ne_different_que_par_la_casse() {
+    let mut a = app();
+    connected(&mut a);
+    a.tabs[0].files.entries = entries(&["README", "readme"]);
+    a.tabs[0].files.local_dir = testutil::temp_dir("casse");
+    std::fs::write(a.tabs[0].files.local_dir.join("README"), "").unwrap();
+    let _ = a.update(Msg::DownloadInto(vec!["README".into(), "readme".into()]));
+    let all = &a.tabs[0].files.overwrite.as_ref().unwrap().all;
+    let names: Vec<_> = all.iter().map(|p| p.local.file_name().unwrap()).collect();
+    assert_eq!(names, ["README", "readme~2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn glisser_un_fichier_illisible_vers_l_explorateur() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    let f = &mut a.tabs[0].files;
+    f.drag_out = Some(DragOut { count: 1, released: false });
+    f.transfer = Some(("⇢ 1 élément(s)".into(), 0.0));
+    f.queue = VecDeque::from([("/tmp".into(), PathBuf::from("C:/x/a.txt"))]);
+    let _ = a.update(Msg::Transfer(tab, Transfer::Denied(Denied { dir: "/etc".into(), user: "u".into(), owner: "root".into() })));
+    let f = &a.tabs[0].files;
+    assert!(f.status.contains("lecture refusée") && f.denied.is_none(), "{}", f.status);
+    assert_eq!(f.transfer.as_ref().unwrap().0, "↑ a.txt", "l'envoi en attente part, il n'est pas donné pour refusé");
 }

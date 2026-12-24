@@ -67,8 +67,8 @@ pub const DARK: Palette = Palette {
     border: hex(0x25262D),
     border_strong: hex(0x33353D),
     text: hex(0xE4E5EA),
-    muted: hex(0x8A8D99),
-    faint: hex(0x5C5F6B),
+    muted: hex(0x9EA1AD),
+    faint: hex(0x858894),
     accent: hex(0x8AB4FF),
     success: hex(0x6FD3A0),
     danger: hex(0xF0787A),
@@ -93,12 +93,12 @@ pub const LIGHT: Palette = Palette {
     border: hex(0xE2E4E9),
     border_strong: hex(0xCDD1D9),
     text: hex(0x1C1F25),
-    muted: hex(0x5B616D),
-    faint: hex(0x8E95A1),
-    accent: hex(0x2F6FEB),
-    success: hex(0x168A55),
-    danger: hex(0xD03E3E),
-    star: hex(0xB97C00),
+    muted: hex(0x525864),
+    faint: hex(0x676D79),
+    accent: hex(0x2866DF),
+    success: hex(0x117A49),
+    danger: hex(0xC63535),
+    star: hex(0x8F5F00),
     field: hex(0xFFFFFF),
     menu: hex(0xFFFFFF),
     chip: hex(0xFFFFFF),
@@ -108,7 +108,7 @@ pub const LIGHT: Palette = Palette {
     shadow: 0.14,
     light: true,
     violet: hex(0x8E44C9),
-    cyan: hex(0x00838F),
+    cyan: hex(0x007A85),
 };
 
 static LIGHT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -695,5 +695,24 @@ pub fn key_badge(_: &Theme) -> container::Style {
         background: Some(p.surface.into()),
         border: iced::Border { color: p.border_strong, width: 1.0, radius: 3.0.into() },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Règle WCAG AA : 4,5 pour 1 au moins entre un petit texte et son fond.
+    #[test]
+    fn textes_lisibles_dans_les_deux_themes() {
+        for p in [DARK, LIGHT] {
+            for (i, text) in [p.text, p.muted, p.faint, p.accent, p.success, p.danger, p.star, p.violet, p.cyan].into_iter().enumerate() {
+                for (j, bg) in [p.bg_sidebar, p.bg, p.bg_term, p.surface, p.field, p.menu].into_iter().enumerate() {
+                    let c = text.relative_contrast(bg);
+                    assert!(c >= 4.5, "thème clair : {}, texte n° {i} sur fond n° {j} : {c:.2}", p.light);
+                }
+            }
+            assert!(p.on_accent.relative_contrast(p.accent) >= 4.5);
+        }
     }
 }

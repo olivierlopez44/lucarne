@@ -38,7 +38,11 @@ pub(super) fn view_vnc(tab: &Tab) -> Element<'_, Msg> {
     .align_y(Alignment::Center);
 
     let body: Element<Msg> = match &tab.files.conn {
-        Conn::Connecting => note("Connexion en cours…"),
+        Conn::Connecting => container(
+            column![text("Connexion en cours…").size(13).color(st::c().muted), super::files::cancel_connect()].spacing(12).align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into(),
         Conn::Failed(e) => question(
             st::c().danger,
             ic::ALERT,

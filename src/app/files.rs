@@ -34,16 +34,30 @@ pub(super) fn click_select(
 
 pub(super) fn list(tab: &mut Tab, dir: String) -> Task<Msg> {
     let Some(r) = tab.files.remote() else { return Task::none() };
-    let id = tab.id;
-    Task::perform(async move { r.list(&dir).await }, move |res| Msg::Listed(id, res))
+    let (id, n) = (tab.id, tab.files.listing.start());
+    Task::perform(async move { r.list(&dir).await }, move |res| Msg::Listed(id, n, res))
 }
 
-pub(super) fn list_local(tab: &Tab, dir: PathBuf) -> Task<Msg> {
-    let id = tab.id;
-    Task::perform(local::list(dir), move |r| Msg::LocalListed(id, r))
+pub(super) fn list_local(tab: &mut Tab, dir: PathBuf) -> Task<Msg> {
+    let (id, n) = (tab.id, tab.files.local_listing.start());
+    Task::perform(local::list(dir), move |r| Msg::LocalListed(id, n, r))
+}
+
+/// Zone défilante d'une liste de fichiers.
+pub(crate) fn list_id(pane: Pane) -> iced::widget::Id {
+    iced::widget::Id::new(if pane == Pane::Remote { "liste-cible" } else { "liste-pc" })
 }
 
 impl App {
+    /// Remonte la liste de l'onglet `i` en haut (autre dossier affiché).
+    fn scroll_top(&mut self, i: usize, pane: Pane) -> Task<Msg> {
+        if self.active != Some(i) {
+            return Task::none();
+        }
+        self.list_scroll[pane as usize] = 0.0;
+        iced::widget::operation::scroll_to(list_id(pane), iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(0.0) })
+    }
+
     fn apply_sorts(&mut self) {
         let l = &self.store.layout;
         for t in &mut self.tabs {
@@ -57,11 +71,15 @@ impl App {
     /// Navigation dans les deux panneaux, sélection, glisser interne, menu clic droit, tri.
     pub(super) fn update_files(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
-            Msg::Listed(id, res) => {
+            Msg::Listed(id, n, res) => {
                 let Some(i) = self.tab_index(id) else { return Task::none() };
                 let f = &mut self.tabs[i].files;
+                if !f.listing.finish(n) {
+                    return Task::none();
+                }
                 match res {
                     Ok((cwd, entries)) => {
+                        let moved = f.cwd != cwd;
                         f.path_input = cwd.clone();
                         f.cwd = cwd.clone();
                         f.entries = entries;
@@ -69,6 +87,9 @@ impl App {
                         f.selected.clear();
                         let sid = self.tabs[i].session.id;
                         self.remember(sid, Some(cwd), None);
+                        if moved {
+                            return self.scroll_top(i, Pane::Remote);
+                        }
                     }
                     Err(e) => {
                         f.path_input = f.cwd.clone();
@@ -192,16 +213,20 @@ impl App {
                     (Pane::Remote, Some(Pane::Local)) => return self.update(Msg::DownloadInto(d.names)),
                     (Pane::Local, Some(Pane::Remote)) => {
                         let dir = self.tabs[i].files.local_dir.clone();
-                        return self.update(Msg::UploadPicked(d.names.iter().map(|n| dir.join(n)).collect()));
+                        return self.update(Msg::UploadPicked(Some(d.tab), d.names.iter().map(|n| dir.join(n)).collect()));
                     }
                     _ => {}
                 }
             }
-            Msg::LocalListed(id, res) => {
+            Msg::LocalListed(id, n, res) => {
                 let Some(i) = self.tab_index(id) else { return Task::none() };
                 let f = &mut self.tabs[i].files;
+                if !f.local_listing.finish(n) {
+                    return Task::none();
+                }
                 match res {
                     Ok((dir, entries)) => {
+                        let moved = f.local_dir != dir;
                         f.local_input = dir.display().to_string();
                         f.local_dir = dir.clone();
                         f.local_entries = entries;
@@ -209,6 +234,9 @@ impl App {
                         f.local_selected.clear();
                         let sid = self.tabs[i].session.id;
                         self.remember(sid, None, Some(dir.display().to_string()));
+                        if moved {
+                            return self.scroll_top(i, Pane::Local);
+                        }
                     }
                     Err(e) => {
                         f.local_input = f.local_dir.display().to_string();
@@ -227,7 +255,7 @@ impl App {
                         return open_path(path);
                     }
                     // Double-clic sur un fichier du PC : envoi dans le dossier courant de la cible.
-                    return self.update(Msg::UploadPicked(vec![path]));
+                    return self.update(Msg::UploadPicked(None, vec![path]));
                 }
             }
             Msg::LocalHover(h) => {
@@ -259,45 +287,23 @@ impl App {
                 }
             }
             Msg::LocalBrowse => {
-                let start = self.active.and_then(|i| self.tabs.get(i)).map(|t| t.files.local_dir.clone());
-                return Task::perform(
-                    async move {
-                        let mut d = rfd::AsyncFileDialog::new().set_title("Dossier du PC");
-                        if let Some(s) = start {
-                            d = d.set_directory(s);
-                        }
-                        d.pick_folder().await.map(|h| h.path().to_path_buf())
-                    },
-                    Msg::LocalBrowsed,
-                );
+                let Some(t) = self.active_tab() else { return Task::none() };
+                let (id, start) = (t.id, t.files.local_dir.clone());
+                return Task::perform(rfd::AsyncFileDialog::new().set_title("Dossier du PC").set_directory(start).pick_folder(), move |p| {
+                    p.map_or(Msg::Noop, |h| Msg::LocalBrowsed(id, h.path().to_path_buf()))
+                });
             }
-            Msg::LocalBrowsed(Some(p)) => {
-                if let Some(t) = self.active_tab() {
-                    return list_local(t, p);
+            Msg::LocalBrowsed(id, p) => {
+                if let Some(i) = self.tab_index(id) {
+                    return list_local(&mut self.tabs[i], p);
                 }
             }
-            Msg::LocalBrowsed(None) => {}
             Msg::Modifiers(m) => self.modifiers = m,
-            Msg::Cursor(p) => self.cursor = p,
-            Msg::ListCursor(pane, p) => match pane {
-                Pane::Remote => self.cursor_remote = p,
-                Pane::Local => self.cursor_local = p,
-            },
+            Msg::ListScroll(pane, y) => self.list_scroll[pane as usize] = y,
             Msg::FileMenuOpen(pane, name) => {
                 if let Some(t) = self.active_tab() {
-                    t.files.last_pane = pane;
-                }
-                // Position dans la fenêtre ; le menu est dessiné par-dessus tout.
-                let at = if self.cursor != Point::ORIGIN {
-                    self.cursor
-                } else {
-                    match pane {
-                        Pane::Remote => self.cursor_remote,
-                        Pane::Local => self.cursor_local,
-                    }
-                };
-                if let Some(t) = self.active_tab() {
                     let f = &mut t.files;
+                    f.last_pane = pane;
                     let sel = match pane {
                         Pane::Remote => &mut f.selected,
                         Pane::Local => &mut f.local_selected,
@@ -305,7 +311,8 @@ impl App {
                     if !sel.contains(&name) {
                         *sel = vec![name];
                     }
-                    self.file_menu = Some(FileMenu { pane, at });
+                    // Position dans la fenêtre ; le menu est dessiné par-dessus tout.
+                    self.file_menu = Some(FileMenu { pane, at: *CURSOR.lock().unwrap() });
                 }
             }
             Msg::CopyPath(p) => {

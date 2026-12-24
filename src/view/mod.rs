@@ -60,7 +60,7 @@ impl App {
             let f = &tab.files;
             let dragging_from = self.dnd.as_ref().filter(|d| d.active).map(|d| d.src);
             row![
-                container(view_local(f, dragging_from, self.hover_pane, false, layout, layout.files_width >= 360.0))
+                container(view_local(f, dragging_from, self.hover_pane, false, layout, layout.files_width >= 360.0, self.list_scroll))
                     .padding(Padding { top: 16.0, left: 16.0, right: 16.0, bottom: 12.0 })
                     .width(layout.files_width)
                     .height(Length::Fill)
@@ -77,7 +77,7 @@ impl App {
             vnc::view_vnc(tab)
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
             row![
-                container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout, self.window_size.height))
+                container(view_files(tab, self.hovering_file, self.dnd.as_ref(), self.hover_pane, layout, self.window_size.height, self.list_scroll))
                     .width(layout.files_width)
                     .height(Length::Fill)
                     .style(st::bg(st::c().bg)),

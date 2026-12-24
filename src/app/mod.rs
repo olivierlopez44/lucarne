@@ -23,7 +23,8 @@ mod vnc;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use keys::{F_KEYS, Shortcut, app_key, find_id, search_id};
+pub(crate) use files::list_id;
+pub(crate) use keys::{F_KEYS, app_key, find_id, inline_id, search_id, sudo_id};
 pub(crate) use msg::*;
 pub(crate) use snippets::{SnippetForm, snippet_name_id};
 pub(crate) use ssh::*;
@@ -81,8 +82,6 @@ pub(crate) struct App {
     pub(crate) history_confirm_clear: bool,
     /// Menu clic droit sur un fichier.
     pub(crate) file_menu: Option<FileMenu>,
-    /// Position de la souris dans chaque liste (pour placer le menu).
-    pub(crate) cursor: Point,
     /// Vue détaillée des performances (à la place du terminal).
     pub(crate) mon_open: bool,
     /// Écran « Commandes favorites ».
@@ -90,8 +89,9 @@ pub(crate) struct App {
     pub(crate) snippet_form: Option<SnippetForm>,
     /// Commande en attente de confirmation : (id, caractères tapés à effacer).
     pub(crate) snippet_confirm: Option<(u64, usize)>,
-    pub(crate) cursor_remote: Point,
-    pub(crate) cursor_local: Point,
+    /// Défilement de la liste affichée, cible puis PC : seules les lignes
+    /// visibles sont construites.
+    pub(crate) list_scroll: [f32; 2],
     /// Saisie diffusée à plusieurs onglets.
     pub(crate) broadcast: bool,
     pub(crate) broadcast_line: String,
@@ -111,7 +111,14 @@ pub(crate) struct App {
     pub(crate) update_bar: bool,
     /// Relancer Lucarne après la fermeture demandée.
     pub(crate) restart: bool,
+    /// Un onglet a été fermé avec une modification jamais envoyée : sa copie
+    /// de travail reste sur le PC, comme annoncé.
+    pub(crate) keep_work: bool,
 }
+
+/// Dernière position de la souris dans la fenêtre, pour placer un menu. Hors
+/// de l'état de l'appli : un message par mouvement redessinerait tout.
+static CURSOR: Mutex<Point> = Mutex::new(Point::ORIGIN);
 
 impl App {
     pub(crate) fn new() -> (Self, Task<Msg>) {
@@ -153,13 +160,11 @@ impl App {
             history_query: String::new(),
             history_confirm_clear: false,
             file_menu: None,
-            cursor: Point::ORIGIN,
             mon_open: false,
             snippets_open: false,
             snippet_form: None,
             snippet_confirm: None,
-            cursor_remote: Point::ORIGIN,
-            cursor_local: Point::ORIGIN,
+            list_scroll: [0.0; 2],
             broadcast: false,
             broadcast_line: String::new(),
             key_assist: KeyAssist::default(),
@@ -171,6 +176,7 @@ impl App {
             update_busy: false,
             update_bar: false,
             restart: false,
+            keep_work: false,
         }
     }
 
@@ -225,8 +231,7 @@ impl App {
     pub(crate) fn update(&mut self, msg: Msg) -> Task<Msg> {
         let keeps_menu = matches!(
             msg,
-            Msg::ListCursor(..)
-                | Msg::Cursor(_)
+            Msg::ListScroll(..)
                 | Msg::FileMenuOpen(..)
                 | Msg::HoverFile(_)
                 | Msg::LocalHover(_)
@@ -240,8 +245,8 @@ impl App {
                 | Msg::Vnc(_)
                 | Msg::Noop
         );
-        if !keeps_menu {
-            self.file_menu = None;
+        if !keeps_menu && self.file_menu.take().is_some() && matches!(&msg, Msg::Key(k, ..) if keys::is_escape(k)) {
+            return Task::none(); // Échap n'a fermé que le menu
         }
         let before: Vec<(u64, String)> = self.tabs.iter().map(|t| (t.id, t.files.status.clone())).collect();
         let task = self.update_inner(msg);
@@ -278,8 +283,12 @@ impl App {
         self.snippets_open = false;
         self.snippet_form = None;
         self.editor = None;
-        self.prefs_open = false;
+        self.key_assist = KeyAssist::default(); // ni mot de passe ni résultat d'une fiche à l'autre
+        if std::mem::take(&mut self.prefs_open) {
+            self.save_store(); // les champs texte ne sont pas enregistrés à chaque lettre
+        }
         self.history_open = false;
+        self.history_confirm_clear = false;
         self.about_open = false;
         self.ssh = None;
     }
@@ -306,15 +315,15 @@ impl App {
             | Msg::BroadcastSend | Msg::FindOpen | Msg::FindQuery(..) | Msg::FindStep(..) | Msg::FindClose | Msg::ToggleLog | Msg::OpenLogDir => self.update_terminal(msg),
             Msg::Key(..) => self.update_keys(msg),
             Msg::OpenSnippets(..) | Msg::NewSnippet | Msg::SnippetEdit(..) | Msg::RunSnippet(..)
-            | Msg::SnippetConfirm(..) => self.update_snippets(msg),
+            | Msg::SnippetConfirm(..) | Msg::CloseSnippets => self.update_snippets(msg),
             Msg::MonTick | Msg::MonSample(..) | Msg::MonOpen(..) | Msg::MonSort(..) => self.update_monitor(msg),
-            Msg::Secret(..) | Msg::RelaySecret(..) | Msg::ConnectFiles | Msg::Connected(..) | Msg::TrustHost | Msg::ReplaceHostKey
+            Msg::Secret(..) | Msg::RelaySecret(..) | Msg::ConnectFiles | Msg::Connected(..) | Msg::CancelConnect | Msg::TrustHost | Msg::ReplaceHostKey
             | Msg::Tunnel(..) | Msg::SerialEvent(..) | Msg::SerialPause(..) | Msg::Tick | Msg::ReconnectNow | Msg::StopReconnect => self.update_connection(msg),
             Msg::Listed(..) | Msg::HoverFile(..) | Msg::Open(..) | Msg::Up | Msg::Refresh | Msg::PathInput(..)
             | Msg::PathSubmit | Msg::RowPress(..) | Msg::PressMove(..) | Msg::CursorLeft | Msg::HoverPane(..)
             | Msg::MouseUp | Msg::LocalListed(..) | Msg::LocalOpen(..) | Msg::LocalHover(..) | Msg::LocalUp
             | Msg::LocalRefresh | Msg::LocalInput(..) | Msg::LocalSubmit | Msg::LocalBrowse | Msg::LocalBrowsed(..)
-            | Msg::Modifiers(..) | Msg::Cursor(..) | Msg::ListCursor(..) | Msg::FileMenuOpen(..) | Msg::CopyPath(..)
+            | Msg::Modifiers(..) | Msg::ListScroll(..) | Msg::FileMenuOpen(..) | Msg::CopyPath(..)
             | Msg::LocalOpenSystem(..) | Msg::LocalReveal(..) | Msg::SortBy(..) => self.update_files(msg),
             Msg::ChmodStart | Msg::ChmodInput(..) | Msg::ChmodOk | Msg::PrivDone(..) | Msg::SudoOnce
             | Msg::SudoAlways | Msg::DeniedCancel | Msg::SudoInput(..) | Msg::SudoSubmit | Msg::SudoCancel
@@ -345,7 +354,6 @@ impl App {
             Msg::Editor(ed) => self.update_editor(ed),
             Msg::Ssh(m) => self.update_ssh(m),
             Msg::Vnc(m) => self.update_vnc(m),
-            Msg::Shortcut(sc) => self.on_shortcut(sc),
             Msg::Noop => Task::none(),
         }
     }
@@ -358,11 +366,10 @@ impl App {
             Event::Window(window::Event::FilesHoveredLeft) => Some(Msg::HoverLeft),
             Event::Window(window::Event::Resized(s)) => Some(Msg::WindowResized(s)),
             Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) => Some(Msg::Modifiers(m)),
-            _ => None,
-        });
-        // Position de la souris, utile seulement pour placer un menu clic droit.
-        let cursor = event::listen_with(|e, _, _| match e {
-            Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Msg::Cursor(position)),
+            Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                *CURSOR.lock().unwrap() = position;
+                None
+            }
             _ => None,
         });
         // Pendant le redimensionnement d'un panneau, on suit la souris partout.
@@ -387,8 +394,8 @@ impl App {
         } else {
             Subscription::none()
         };
-        // Surveillance des connexions (coupure, reconnexion).
-        let watch = if self.tabs.iter().any(|t| matches!(t.files.conn, Conn::Ready(_) | Conn::VncOpen | Conn::Lost { .. })) {
+        // Surveillance des connexions (coupure, reconnexion) et des journaux.
+        let watch = if self.tabs.iter().any(|t| t.log_path.is_some() || matches!(t.files.conn, Conn::Ready(_) | Conn::VncOpen | Conn::Lost { .. })) {
             iced::time::every(Duration::from_secs(1)).map(|_| Msg::Tick)
         } else {
             Subscription::none()
@@ -414,7 +421,7 @@ impl App {
             iced::time::every(Duration::from_millis(500)).map(|_| Msg::ToastTick)
         };
         let close = window::close_requests().map(|_| Msg::CloseWindow);
-        Subscription::batch([Subscription::batch(terms).map(Msg::Terminal), close, drops, cursor, drag, release, watch, mon, keys, toasts])
+        Subscription::batch([Subscription::batch(terms).map(Msg::Terminal), close, drops, drag, release, watch, mon, keys, toasts])
     }
 }
 

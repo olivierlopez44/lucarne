@@ -146,6 +146,7 @@ impl<'a> TerminalView<'a> {
                 iced_core::mouse::Button::Left,
             ) => {
                 if !state.is_focused() {
+                    state.is_dragged = false;
                     return Vec::default();
                 }
 
@@ -221,7 +222,7 @@ impl<'a> TerminalView<'a> {
             cursor_x,
             cursor_y,
             &terminal_content.terminal_size,
-            terminal_content.grid.display_offset(),
+            terminal_content.display_offset,
         );
 
         // Handle command or selection update based on terminal mode and modifiers
@@ -380,16 +381,13 @@ impl<'a> TerminalView<'a> {
                 return Some(Command::Write(seq.as_bytes().to_vec()));
             },
             BindingAction::Paste => {
-                if let Some(data) = clipboard.read(ClipboardKind::Standard) {
-                    let input: Vec<u8> = data.bytes().collect();
-                    return Some(Command::Write(input));
-                }
+                return clipboard.read(ClipboardKind::Standard).map(Command::Paste);
             },
             BindingAction::Copy => {
-                clipboard.write(
-                    ClipboardKind::Standard,
-                    self.term.backend.selectable_content(),
-                );
+                // Sans sélection, le presse-papiers garde son contenu.
+                if let Some(text) = self.term.selection_text() {
+                    clipboard.write(ClipboardKind::Standard, text);
+                }
             },
             _ => {},
         };
@@ -458,7 +456,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
         let geom = self.term.cache.draw(renderer, viewport.size(), |frame| {
             // Precompute constants used in the inner loop
-            let display_offset = content.grid.display_offset() as f32;
+            let display_offset = content.display_offset as f32;
             let cell_size = Size::new(cell_width, cell_height);
             let half_w = cell_width * 0.5;
             let half_h = cell_height * 0.5;
@@ -472,7 +470,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
             let mut last_line: Option<i32> = None;
             let mut bg_batch_rect = BackgroundRect::default();
 
-            for indexed in content.grid.display_iter() {
+            for indexed in &content.cells {
                 // Compute per-cell geometry cheaply
                 let line = indexed.point.line.0;
                 let col = indexed.point.column.0 as f32;
@@ -579,7 +577,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 }
 
                 // Handle cursor rendering
-                if content.grid.cursor.point == indexed.point
+                if content.cursor_point == indexed.point
                     && content.terminal_mode.contains(TermMode::SHOW_CURSOR)
                 {
                     let cursor_color =
@@ -591,7 +589,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
                 // Draw text
                 if indexed.c != ' ' && indexed.c != '\t' {
-                    if content.grid.cursor.point == indexed.point
+                    if content.cursor_point == indexed.point
                         && content.terminal_mode.contains(TermMode::APP_CURSOR)
                     {
                         fg = bg;
@@ -658,6 +656,19 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     cursor.position().unwrap(),
                     mouse_event,
                 ),
+            // Bouton maintenu depuis le terminal : on suit la souris au-dehors,
+            // sinon le relâcher passe inaperçu et la sélection reste collée au
+            // curseur. Ajout Lucarne.
+            iced::Event::Mouse(mouse_event) if state.is_dragged => {
+                let mut commands = self.handle_mouse_event(
+                    state,
+                    layout.position(),
+                    cursor.position().unwrap_or_default(),
+                    mouse_event,
+                );
+                commands.retain(|c| !matches!(c, Command::ProcessLink(..)));
+                commands
+            },
             iced::Event::Keyboard(keyboard_event) => {
                 if !state.is_focused() {
                     return;
@@ -834,6 +845,87 @@ impl BackgroundRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ctrl+Maj+C et Ctrl+Maj+V font la même chose que le menu.
+    #[test]
+    fn copier_coller_au_clavier() {
+        struct Clip(String);
+        impl iced_core::Clipboard for Clip {
+            fn read(&self, _: ClipboardKind) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn write(&mut self, _: ClipboardKind, text: String) {
+                self.0 = text;
+            }
+        }
+        let press = |c: &str| iced::keyboard::Event::KeyPressed {
+            key: Key::Character(c.into()),
+            modified_key: Key::Character(c.to_uppercase().as_str().into()),
+            physical_key: iced_core::keyboard::key::Physical::Code(iced_core::keyboard::key::Code::KeyV),
+            location: iced_core::keyboard::Location::Standard,
+            modifiers: Modifiers::CTRL | Modifiers::SHIFT,
+            text: None,
+            repeat: false,
+        };
+        let (input, _keep) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, output) = tokio::sync::mpsc::unbounded_channel();
+        let mut term = Terminal::new_remote(1, Default::default(), input, output);
+        let mut state = TerminalViewState::new();
+        state.keyboard_modifiers = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut clip = Clip("un\ndeux".into());
+
+        let cmd = TerminalView { term: &term }.handle_keyboard_event(&mut state, &mut clip, &press("v"));
+        assert!(matches!(cmd, Some(Command::Paste(t)) if t == "un\ndeux"));
+        TerminalView { term: &term }.handle_keyboard_event(&mut state, &mut clip, &press("c"));
+        assert_eq!(clip.0, "un\ndeux", "rien de sélectionné : presse-papiers gardé");
+
+        tx.send(b"ligne un\r\nligne deux\r\n".to_vec()).unwrap();
+        for _ in 0..500 {
+            if term.search("ligne un", crate::SearchStep::Stay).1 == 1 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for cmd in [Command::SelectStart(SelectionType::Lines, (1.0, 1.0)), Command::SelectUpdate((5.0, term.font.measure.height * 1.5))] {
+            term.handle(crate::terminal::Command::ProxyToBackend(cmd));
+        }
+        TerminalView { term: &term }.handle_keyboard_event(&mut state, &mut clip, &press("c"));
+        assert_eq!(clip.0, "ligne un\nligne deux\n", "retours à la ligne gardés");
+    }
+
+    /// Sélection commencée dans le terminal, bouton relâché au-dehors.
+    #[test]
+    fn selection_relachee_hors_du_terminal() {
+        use iced::mouse::{Button, Event as MouseEvent};
+        let (input, _keep) = tokio::sync::mpsc::unbounded_channel();
+        let (_tx, output) = tokio::sync::mpsc::unbounded_channel();
+        let term = Terminal::new_remote(1, Default::default(), input, output);
+        let mut tree = Tree { tag: tree::Tag::of::<TerminalViewState>(), state: tree::State::new(TerminalViewState::new()), children: vec![] };
+        let node = iced::advanced::layout::Node::new(Size::new(100.0, 100.0));
+        let renderer = {
+            use iced_core::renderer::Headless;
+            iced::futures::executor::block_on(<iced::Renderer as Headless>::new(Default::default(), Default::default(), Some("tiny-skia"))).unwrap()
+        };
+        let send = |tree: &mut Tree, at: Point, e: MouseEvent| {
+            let mut out = vec![];
+            TerminalView { term: &term }.update(
+                tree,
+                &iced::Event::Mouse(e),
+                iced_core::Layout::new(&node),
+                Cursor::Available(at),
+                &renderer,
+                &mut iced_core::clipboard::Null,
+                &mut iced_core::Shell::new(&mut out),
+                &Rectangle::with_size(Size::new(300.0, 300.0)),
+            );
+            out.iter().filter(|Event::BackendCall(_, c)| matches!(c, Command::SelectStart(..) | Command::SelectUpdate(..))).count()
+        };
+        let (inside, outside) = (Point::new(50.0, 50.0), Point::new(250.0, 50.0));
+        assert_eq!(send(&mut tree, inside, MouseEvent::ButtonPressed(Button::Left)), 1);
+        assert_eq!(send(&mut tree, outside, MouseEvent::CursorMoved { position: outside }), 1, "la sélection suit au-dehors");
+        send(&mut tree, outside, MouseEvent::ButtonReleased(Button::Left));
+        assert_eq!(send(&mut tree, inside, MouseEvent::CursorMoved { position: inside }), 0, "bouton relâché : plus rien ne suit");
+    }
 
     mod handle_left_button_pressed_tests {
         use super::*;

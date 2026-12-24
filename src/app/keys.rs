@@ -134,7 +134,89 @@ pub(crate) fn search_id() -> iced::widget::Id {
     iced::widget::Id::new("recherche-sessions")
 }
 
+/// Champ de la case ouverte au-dessus des fichiers (renommer, nouveau dossier, droits).
+pub(crate) fn inline_id() -> iced::widget::Id {
+    iced::widget::Id::new("saisie-fichiers")
+}
+
+/// Champ du mot de passe sudo.
+pub(crate) fn sudo_id() -> iced::widget::Id {
+    iced::widget::Id::new("mot-de-passe-sudo")
+}
+
+pub(super) fn is_escape(key: &iced::keyboard::Key) -> bool {
+    matches!(key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape))
+}
+
 impl App {
+    /// Retire le clavier au terminal, au champ ou à l'écran distant qui
+    /// l'avait : un dialogue attend une réponse.
+    pub(super) fn unfocus(&mut self) -> Task<Msg> {
+        if let Some(v) = self.active_tab().and_then(|t| t.vnc.as_mut()) {
+            v.release();
+            v.focused = false;
+        }
+        // Viser un champ absent retire le focus à tous.
+        iced::widget::operation::focus(iced::widget::Id::new("personne"))
+    }
+
+    /// Un écran couvre le terminal et les fichiers.
+    fn screen_open(&self) -> bool {
+        self.prefs_open || self.history_open || self.about_open || self.snippets_open || self.ssh.is_some() || self.editor.is_some()
+    }
+
+    /// Fiche (session ou commande) avec une saisie pas encore enregistrée.
+    pub(super) fn form_changed(&self) -> bool {
+        let session = self.editor.as_ref().is_some_and(|s| match self.store.sessions.iter().find(|x| x.id == s.id) {
+            Some(saved) => saved != s,
+            None => *s != Session::new(s.id),
+        });
+        session
+            || self.snippet_form.as_ref().is_some_and(|f| {
+                let new = lucarne::snippets::Snippet { id: f.s.id, ..Default::default() };
+                let saved = self.store.snippets.iter().find(|x| x.id == f.s.id).unwrap_or(&new);
+                f.s != *saved || f.content.text().trim_end() != saved.command.trim_end()
+            })
+    }
+
+    /// Échap ferme une seule chose : celle qui est au premier plan.
+    fn escape(&mut self) -> Task<Msg> {
+        if self.dnd.take().is_some_and(|d| d.active) {
+            return Task::none();
+        }
+        if self.screen_open() {
+            if self.form_changed() {
+                self.notify("Fiche modifiée : enregistre-la, ou ferme-la avec Annuler ou ✕".into());
+                return Task::none();
+            }
+            self.close_screens();
+            return self.focus_terminal();
+        }
+        let confirm = self.snippet_confirm.is_some();
+        let Some(t) = self.active_tab() else { return Task::none() };
+        let f = &t.files;
+        let msg = if t.menu.is_some() {
+            Msg::TermMenuClose
+        } else if confirm {
+            Msg::SnippetConfirm(false)
+        } else if f.denied.is_some() {
+            Msg::DeniedCancel
+        } else if f.sudo_ask.is_some() {
+            Msg::SudoCancel
+        } else if f.overwrite.is_some() {
+            Msg::OverwriteCancel
+        } else if !f.upload_ask.is_empty() {
+            Msg::UploadReplace(false)
+        } else if matches!(f.sync, Some(Sync::Comparing(_) | Sync::Ready(_))) {
+            Msg::SyncCancel
+        } else if let Some(e) = f.edits.iter().find(|e| e.conflict.is_some()) {
+            Msg::EditConflict(e.local.clone(), EditChoice::Later)
+        } else {
+            Msg::CancelInline
+        };
+        self.update(msg)
+    }
+
     pub(super) fn on_shortcut(&mut self, sc: Shortcut) -> Task<Msg> {
         let n = self.tabs.len();
         if let Some(v) = self.active_tab().and_then(|t| t.vnc.as_mut()) {
@@ -143,6 +225,8 @@ impl App {
             v.focused &= !matches!(sc, Shortcut::Search | Shortcut::Find);
         }
         match sc {
+            // Les fichiers ne se voient pas : ne rien y faire.
+            Shortcut::Rename | Shortcut::Delete | Shortcut::Refresh | Shortcut::SelectAll if self.screen_open() => {}
             Shortcut::NewSession => return self.update(Msg::NewSession),
             Shortcut::LocalTerminal => return self.update(Msg::OpenLocalTerm),
             Shortcut::CloseTab => {
@@ -178,18 +262,7 @@ impl App {
             }
             Shortcut::FocusNext => return iced::widget::operation::focus_next(),
             Shortcut::FocusPrev => return iced::widget::operation::focus_previous(),
-            Shortcut::Escape => {
-                self.file_menu = None;
-                self.dnd = None;
-                if let Some(t) = self.active_tab() {
-                    t.menu = None;
-                    t.files.chmod = None;
-                    t.files.new_dir = None;
-                    t.files.rename = None;
-                    t.files.confirm_delete = false;
-                }
-                self.close_screens();
-            }
+            Shortcut::Escape => return self.escape(),
             Shortcut::ZoomIn => return self.update(Msg::PrefScale(0.1)),
             Shortcut::ZoomOut => return self.update(Msg::PrefScale(-0.1)),
             Shortcut::ZoomReset => return self.update(Msg::PrefScale(0.0)),
@@ -204,10 +277,13 @@ impl App {
     pub(super) fn update_keys(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::Key(key, mods, captured) => {
-                // 1. Fiche d'une commande : on enregistre la touche pressée.
+                // 1. « Fermer quand même ? » attend une réponse : seul Échap compte.
+                if self.closing.is_some() {
+                    return if is_escape(&key) { self.update(Msg::CloseConfirm(false)) } else { Task::none() };
+                }
+                // 2. Fiche d'une commande : on enregistre la touche pressée.
                 if let Some(f) = self.snippet_form.as_mut().filter(|f| f.capturing) {
-                    use iced::keyboard::{Key, key::Named};
-                    if matches!(key, Key::Named(Named::Escape)) {
+                    if is_escape(&key) {
                         f.capturing = false;
                         return Task::none();
                     }
@@ -223,13 +299,19 @@ impl App {
                     }
                     return Task::none();
                 }
-                // 2. Échap ferme la recherche du terminal, même tapé dans son champ.
-                let find = self.active_tab().is_some_and(|t| t.find.is_some());
-                if find && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
-                    return self.update(Msg::FindClose);
-                }
-                // 3. Raccourci d'une commande favorite de la session affichée.
-                if !self.snippets_open && self.editor.is_none()
+                // 3. Échap ferme la recherche du terminal ou la case de saisie des
+                // fichiers, même tapé dans leur champ (qui prend la touche).
+                if is_escape(&key) && !self.screen_open()
+                    && let Some(t) = self.active_tab() {
+                        if t.find.is_some() {
+                            return self.update(Msg::FindClose);
+                        }
+                        if captured && (t.files.rename.is_some() || t.files.new_dir.is_some() || t.files.chmod.is_some()) {
+                            return self.update(Msg::CancelInline);
+                        }
+                    }
+                // 4. Raccourci d'une commande favorite de la session affichée.
+                if !self.screen_open() && self.snippet_confirm.is_none()
                     && let (Some(k), Some(t)) = (key_spec(&key, mods), self.active.and_then(|a| self.tabs.get(a)).filter(|t| t.vnc.is_none())) {
                         let hit = lucarne::snippets::for_session(&self.store.snippets, &t.session)
                             .into_iter()
@@ -239,7 +321,7 @@ impl App {
                             return self.update(Msg::RunSnippet(id));
                         }
                     }
-                // 4. Raccourcis de l'appli.
+                // 5. Raccourcis de l'appli.
                 if let Some(sc) = shortcut(&key, mods, captured) {
                     return self.on_shortcut(sc);
                 }

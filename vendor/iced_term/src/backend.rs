@@ -4,7 +4,7 @@ use alacritty_terminal::event::{
     Event, EventListener, Notify, OnResize, WindowSize,
 };
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Indexed, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::sync::FairMutex;
@@ -12,13 +12,14 @@ use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{
     self, cell::Cell, test::TermSize, viewport_to_point, Term, TermMode,
 };
-use alacritty_terminal::{tty, Grid};
+use alacritty_terminal::tty;
 use iced::keyboard::Modifiers;
 use iced_core::Size;
 use std::borrow::Cow;
 use std::cmp::min;
 use std::io::Result;
 use std::ops::{Index, RangeInclusive};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -191,12 +192,16 @@ pub struct Backend {
     pub(crate) url_regex: RegexSearch,
     /// Recherche en cours dans l'écran et l'historique. Ajout Lucarne.
     search: Option<RegexSearch>,
+    /// Voir `EventProxy`.
+    waking: Arc<AtomicBool>,
+    /// Dernière taille (lignes, colonnes) annoncée au programme. Ajout Lucarne.
+    announced: Option<(u16, u16)>,
 }
 
 impl Backend {
     pub fn new(
         id: u64,
-        pty_event_proxy_sender: mpsc::Sender<Event>,
+        pty_event_proxy_sender: mpsc::UnboundedSender<Event>,
         settings: BackendSettings,
     ) -> Result<Self> {
         let pty_config = tty::Options {
@@ -210,20 +215,18 @@ impl Backend {
         let terminal_size = TerminalSize::default();
         let pty = tty::new(&pty_config, terminal_size.into(), id)?;
 
-        let event_proxy = EventProxy(pty_event_proxy_sender);
+        let event_proxy = EventProxy::new(pty_event_proxy_sender);
+        let waking = event_proxy.waking.clone();
 
         let mut term = Term::new(config, &terminal_size, event_proxy.clone());
 
         let cursor = term.grid_mut().cursor_cell().clone();
 
         let initial_content = RenderableContent {
-            grid: term.grid().clone(),
-            selectable_range: None,
             terminal_mode: *term.mode(),
             terminal_size,
             cursor: cursor.clone(),
-            hovered_hyperlink: None,
-            found: vec![],
+            ..Default::default()
         };
 
         let term = Arc::new(FairMutex::new(term));
@@ -242,6 +245,8 @@ impl Backend {
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
             search: None,
+            waking,
+            announced: None,
         })
     }
 
@@ -250,23 +255,21 @@ impl Backend {
     /// redimensionnements à envoyer. Quand `output` se ferme, le terminal
     /// émet `Event::Exit`.
     pub fn new_remote(
-        pty_event_proxy_sender: mpsc::Sender<Event>,
+        pty_event_proxy_sender: mpsc::UnboundedSender<Event>,
         input: mpsc::UnboundedSender<RemoteInput>,
         mut output: mpsc::UnboundedReceiver<Vec<u8>>,
     ) -> Self {
         let config = term::Config::default();
         let terminal_size = TerminalSize::default();
-        let event_proxy = EventProxy(pty_event_proxy_sender);
+        let event_proxy = EventProxy::new(pty_event_proxy_sender);
+        let waking = event_proxy.waking.clone();
         let mut term = Term::new(config, &terminal_size, event_proxy.clone());
         let cursor = term.grid_mut().cursor_cell().clone();
         let initial_content = RenderableContent {
-            grid: term.grid().clone(),
-            selectable_range: None,
             terminal_mode: *term.mode(),
             terminal_size,
             cursor: cursor.clone(),
-            hovered_hyperlink: None,
-            found: vec![],
+            ..Default::default()
         };
         let term = Arc::new(FairMutex::new(term));
 
@@ -294,6 +297,8 @@ impl Backend {
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
             search: None,
+            waking,
+            announced: None,
         }
     }
 
@@ -310,6 +315,10 @@ impl Backend {
 
     pub fn handle(&mut self, cmd: Command) -> Action {
         let mut action = Action::default();
+        // Avant le verrou : ce qui arrive ensuite préviendra de nouveau.
+        if let Command::ProcessAlacrittyEvent(Event::Wakeup) = cmd {
+            self.waking.store(false, Ordering::SeqCst);
+        }
         let term = self.term.clone();
         let mut term = term.lock();
         match cmd {
@@ -397,18 +406,18 @@ impl Backend {
                 self.last_content.hovered_hyperlink = None;
             },
             LinkAction::Open => {
-                self.open_link();
+                self.open_link(terminal);
             },
         };
     }
 
-    fn open_link(&self) {
+    fn open_link(&self, terminal: &Term<EventProxy>) {
         if let Some(range) = &self.last_content.hovered_hyperlink {
             let start = range.start();
             let end = range.end();
 
-            let mut url = String::from(self.last_content.grid.index(*start).c);
-            for indexed in self.last_content.grid.iter_from(*start) {
+            let mut url = String::from(terminal.grid().index(*start).c);
+            for indexed in terminal.grid().iter_from(*start) {
                 url.push(indexed.c);
                 if indexed.point == *end {
                     break;
@@ -589,7 +598,10 @@ impl Backend {
         if lines > 0 && cols > 0 {
             self.size.num_lines = lines;
             self.size.num_cols = cols;
-            self.notifier.on_resize(self.size.into());
+            // Appelée à chaque évènement : on n'annonce que les changements.
+            if self.announced.replace((lines, cols)) != Some((lines, cols)) {
+                self.notifier.on_resize(self.size.into());
+            }
             terminal.resize(TermSize::new(
                 self.size.num_cols as usize,
                 self.size.num_lines as usize,
@@ -624,19 +636,6 @@ impl Backend {
         }
     }
 
-    pub fn selectable_content(&self) -> String {
-        let content = self.renderable_content();
-        let mut result = String::new();
-        if let Some(range) = content.selectable_range {
-            for indexed in content.grid.display_iter() {
-                if range.contains(indexed.point) {
-                    result.push(indexed.c);
-                }
-            }
-        }
-        result
-    }
-
     pub fn sync(&mut self) {
         let term = self.term.clone();
         let mut term = term.lock();
@@ -650,7 +649,13 @@ impl Backend {
         };
 
         let cursor = terminal.grid_mut().cursor_cell().clone();
-        self.last_content.grid = terminal.grid().clone();
+        // Les seules cases visibles : recopier tout l'historique à chaque
+        // évènement prendrait 10 ms pour 10 000 lignes.
+        let grid = terminal.grid();
+        self.last_content.cells.clear();
+        self.last_content.cells.extend(grid.display_iter().map(|c| Indexed { point: c.point, cell: c.cell.clone() }));
+        self.last_content.display_offset = grid.display_offset();
+        self.last_content.cursor_point = grid.cursor.point;
         self.last_content.selectable_range = selectable_range;
         self.last_content.cursor = cursor.clone();
         self.last_content.terminal_mode = *terminal.mode();
@@ -747,8 +752,12 @@ fn visible_regex_match_iter<'a>(
         .take_while(move |rm| rm.start().line <= viewport_end)
 }
 
+#[derive(Default)]
 pub struct RenderableContent {
-    pub grid: Grid<Cell>,
+    /// Cases visibles, de haut en bas. Ajout Lucarne (au lieu de la grille).
+    pub cells: Vec<Indexed<Cell>>,
+    pub display_offset: usize,
+    pub cursor_point: Point,
     pub hovered_hyperlink: Option<RangeInclusive<Point>>,
     /// Résultats de recherche visibles. Ajout Lucarne.
     pub found: Vec<Match>,
@@ -756,20 +765,6 @@ pub struct RenderableContent {
     pub cursor: Cell,
     pub terminal_mode: TermMode,
     pub terminal_size: TerminalSize,
-}
-
-impl Default for RenderableContent {
-    fn default() -> Self {
-        Self {
-            grid: Grid::new(0, 0, 0),
-            hovered_hyperlink: None,
-            found: vec![],
-            selectable_range: None,
-            cursor: Cell::default(),
-            terminal_mode: TermMode::empty(),
-            terminal_size: TerminalSize::default(),
-        }
-    }
 }
 
 impl Drop for Backend {
@@ -780,12 +775,33 @@ impl Drop for Backend {
     }
 }
 
+/// Évènements du terminal vers l'interface. Le lecteur les envoie en tenant
+/// le verrou du terminal, et l'affichage, seul à vider la file, attend ce
+/// même verrou : une file bornée figerait toute l'appli. Ajout Lucarne.
 #[derive(Clone)]
-pub struct EventProxy(mpsc::Sender<Event>);
+pub struct EventProxy {
+    events: mpsc::UnboundedSender<Event>,
+    /// Un `Wakeup` attend déjà : l'affichage relira tout d'un coup.
+    waking: Arc<AtomicBool>,
+}
+
+impl EventProxy {
+    fn new(events: mpsc::UnboundedSender<Event>) -> Self {
+        Self { events, waking: Default::default() }
+    }
+}
 
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
-        let _ = self.0.blocking_send(event);
+        let useful = match event {
+            Event::Wakeup => !self.waking.swap(true, Ordering::SeqCst),
+            // Le reste ne sert pas, et un binaire affiché par erreur contient
+            // des milliers de sonneries.
+            _ => matches!(event, Event::Exit | Event::Title(_) | Event::PtyWrite(_)),
+        };
+        if useful {
+            let _ = self.events.send(event);
+        }
     }
 }
 
@@ -793,9 +809,51 @@ impl EventListener for EventProxy {
 mod tests {
     use super::*;
 
+    /// `cat` d'un binaire : des milliers de sonneries, que personne n'a encore
+    /// lues. Le lecteur ne doit pas rester bloqué en tenant le verrou.
+    #[test]
+    fn un_flot_de_sonneries_ne_fige_rien() {
+        let (events, mut rx) = mpsc::unbounded_channel();
+        let (input, _keep) = mpsc::unbounded_channel();
+        let (tx, output) = mpsc::unbounded_channel();
+        let mut b = Backend::new_remote(events, input, output);
+        for _ in 0..50 {
+            tx.send(b"\x07\r\n".repeat(10_000)).unwrap();
+        }
+        tx.send(b"fin".to_vec()).unwrap();
+        drop(tx);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut got = vec![];
+        while !matches!(got.last(), Some(Event::Exit)) {
+            match rx.try_recv() {
+                Ok(e) => got.push(e),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+            assert!(std::time::Instant::now() < end, "le lecteur est bloqué");
+        }
+        // Un seul réaffichage en attente, quel que soit le nombre de paquets.
+        assert!(matches!(got[..], [Event::Wakeup, Event::Exit]), "{got:?}");
+        b.handle(Command::ProcessAlacrittyEvent(Event::Wakeup));
+        b.sync();
+        let text: String = b.last_content.cells.iter().map(|c| c.c).collect();
+        assert!(text.contains("fin"));
+        // Le réaffichage traité, le suivant est de nouveau annoncé.
+        assert!(!b.waking.load(Ordering::SeqCst));
+    }
+
+    /// L'affichage ne garde que les cases visibles, même historique plein.
+    #[test]
+    fn seules_les_cases_visibles_sont_recopiees() {
+        let mut b = backend(&"ligne\r\n".repeat(12_000));
+        b.sync();
+        let visible = { let t = b.term.lock(); t.columns() * t.screen_lines() };
+        assert_eq!(b.last_content.cells.len(), visible);
+        assert_eq!(b.scroll_state(), (0, 10_000));
+    }
+
     /// Terminal de 80×24 qui a affiché `text`.
     fn backend(text: &str) -> Backend {
-        let (events, rx) = mpsc::channel(100);
+        let (events, rx) = mpsc::unbounded_channel();
         std::mem::forget(rx);
         let (input, _) = mpsc::unbounded_channel();
         let (tx, output) = mpsc::unbounded_channel();

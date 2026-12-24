@@ -1,11 +1,53 @@
 //! Clés d'hôte : ~/.ssh/known_hosts (le même fichier qu'OpenSSH).
 
 use super::*;
+use russh::Preferred;
+use russh::keys::{Algorithm, check_known_hosts_path, known_hosts::known_host_keys_path};
+use std::path::Path;
 
 fn known_hosts_file() -> Result<PathBuf, String> {
+    // Les tests ne touchent jamais au vrai fichier.
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join(format!("lucarne-test-{}-hosts", std::process::id())).join("known_hosts"));
+    }
     std::env::home_dir()
         .map(|h| h.join(".ssh").join("known_hosts"))
         .ok_or_else(|| "dossier personnel introuvable".to_string())
+}
+
+/// La clé présentée est-elle celle qu'on connaît ? `Ok(false)` : première connexion.
+pub(super) fn check_host_key(host: &str, port: u16, key: &PublicKey) -> Result<bool, russh::keys::Error> {
+    check_host_key_in(&known_hosts_file().map_err(|_| russh::keys::Error::NoHomeDir)?, host, port, key)
+}
+
+/// russh répond « inconnue » quand la machine est enregistrée avec un autre
+/// type de clé : une machine qui se fait passer pour elle n'aurait qu'à en
+/// présenter une d'un autre type. C'est un changement de clé.
+fn check_host_key_in(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<bool, russh::keys::Error> {
+    if check_known_hosts_path(host, port, key, path)? {
+        return Ok(true);
+    }
+    match known_host_keys_path(host, port, path)?.first() {
+        Some((line, _)) => Err(russh::keys::Error::KeyChanged { line: *line }),
+        None => Ok(false),
+    }
+}
+
+/// Demande d'abord à la machine une clé d'un type déjà enregistré pour elle,
+/// comme OpenSSH : connue par sa seule clé RSA, elle présenterait sinon sa clé
+/// ed25519, jamais vue.
+pub(super) fn known_keys_first(host: &str, port: u16) -> Preferred {
+    let mut p = Preferred::DEFAULT;
+    if let Ok(path) = known_hosts_file() {
+        known_first(&path, host, port, p.key.to_mut());
+    }
+    p
+}
+
+fn known_first(path: &Path, host: &str, port: u16, algs: &mut [Algorithm]) {
+    let known: Vec<_> = known_host_keys_path(host, port, path).unwrap_or_default().into_iter().map(|(_, k)| k.algorithm()).collect();
+    let is_known = |a: &Algorithm| known.iter().any(|k| k == a || matches!((k, a), (Algorithm::Rsa { .. }, Algorithm::Rsa { .. })));
+    algs.sort_by_key(|a| !is_known(a));
 }
 
 /// Ajoute la clé de la cible à ~/.ssh/known_hosts (format OpenSSH, lisible
@@ -30,7 +72,8 @@ pub fn learn_known_hosts_in(path: &std::path::Path, host: &str, port: u16, key: 
         .open(path)
         .map_err(|e| e.to_string())?;
     let sep = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
-    writeln!(f, "{sep}{host_port} {key_txt}").map_err(|e| e.to_string())
+    // En une seule écriture : deux connexions simultanées ne mélangent pas leurs lignes.
+    f.write_all(format!("{sep}{host_port} {key_txt}\n").as_bytes()).map_err(|e| e.to_string())
 }
 
 /// Ajoute la clé de la cible à ~/.ssh/known_hosts (premier contact accepté).
@@ -39,7 +82,8 @@ pub fn trust_host(host: &str, port: u16, key: &PublicKey) -> Result<(), String> 
 }
 
 /// Remplace l'ancienne clé (ligne `line` au sens de russh, qui ne compte pas
-/// les commentaires) par la nouvelle. Une copie `known_hosts.bak` est gardée.
+/// les commentaires) par la nouvelle, et retire celles d'un autre type : la
+/// cible reflashée les a toutes changées. Une copie `known_hosts.bak` est gardée.
 pub fn replace_host_key(host: &str, port: u16, key: &PublicKey, line: usize) -> Result<(), String> {
     replace_host_key_in(&known_hosts_file()?, host, port, key, line)
 }
@@ -53,6 +97,8 @@ pub fn replace_host_key_in(
 ) -> Result<(), String> {
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     std::fs::write(path.with_extension("bak"), &text).map_err(|e| e.to_string())?;
+    let mut old: Vec<usize> = known_host_keys_path(host, port, path).unwrap_or_default().into_iter().map(|(n, _)| n).collect();
+    old.push(line);
     let mut n = 0;
     let kept: Vec<&str> = text
         .split_inclusive('\n')
@@ -61,7 +107,7 @@ pub fn replace_host_key_in(
                 return true;
             }
             n += 1;
-            n != line
+            !old.contains(&n)
         })
         .collect();
     crate::local::write_atomic(path, kept.concat().as_bytes()).map_err(|e| e.to_string())?;
@@ -119,7 +165,7 @@ pub fn find_known_hosts(path: &std::path::Path, host: &str) -> Vec<usize> {
     // russh ne compte pas les commentaires.
     let text = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
     let real: Vec<usize> = text.lines().enumerate().filter(|(_, l)| !l.starts_with('#')).map(|(i, _)| i).collect();
-    let hits = russh::keys::known_hosts::known_host_keys_path(name, port, path).unwrap_or_default();
+    let hits = known_host_keys_path(name, port, path).unwrap_or_default();
     hits.into_iter().filter_map(|(n, _)| real.get(n - 1).copied()).collect()
 }
 
@@ -141,7 +187,6 @@ pub fn remove_known_host(path: &std::path::Path, h: &KnownHost) -> Result<(), St
 mod tests {
     use super::*;
     use super::super::testutil::temp_dir;
-    use russh::keys::check_known_hosts_path;
 
     fn test_key(seed: u8) -> PublicKey {
         let kp = russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]);
@@ -200,6 +245,29 @@ mod tests {
         // Liste périmée : rien n'est supprimé.
         assert!(remove_known_host(&f, &l[2]).is_err());
         assert_eq!(list_known_hosts(&std::fs::read_to_string(&f).unwrap()).len(), 4);
+    }
+
+    /// Machine connue par sa clé RSA : une clé d'un autre type n'est pas une
+    /// première connexion, et c'est la clé RSA qu'on lui demande d'abord.
+    #[test]
+    fn autre_type_de_cle_signale() {
+        let f = temp_dir("kh-type").join("known_hosts");
+        let rsa = "AAAAB3NzaC1yc2EAAAADAQABAAAAgQDxciKv95GzkMD0pNb/jZZjwlpNfrw+p1Y28dm10Dov8XS3wqtu+igru7KlcbMg+8Xl+BNKDC0zGmO7NQqzqhSbUDU3HocO0RJDAbSsksmVDOwRfqDRmv3lUFYiFCDZkV1iM7orncgbIpZeHVPpo2vQ9wjscZLzVYIormr+/9DLhQ==";
+        std::fs::write(&f, format!("# note\ncarte ssh-rsa {rsa}\n")).unwrap();
+        let ed = test_key(8);
+        assert!(matches!(check_host_key_in(&f, "carte", 22, &ed), Err(russh::keys::Error::KeyChanged { line: 1 })));
+        assert!(matches!(check_host_key_in(&f, "autre", 22, &ed), Ok(false)), "vraie première connexion");
+
+        let mut algs = Preferred::DEFAULT.key.to_vec();
+        known_first(&f, "autre", 22, &mut algs);
+        assert_eq!(algs, Preferred::DEFAULT.key.to_vec());
+        known_first(&f, "carte", 22, &mut algs);
+        assert!(matches!(algs[0], Algorithm::Rsa { hash: Some(HashAlg::Sha512) }), "{algs:?}");
+
+        // Clé acceptée malgré tout : l'ancienne, d'un autre type, ne redonne pas l'alerte.
+        replace_host_key_in(&f, "carte", 22, &ed, 1).unwrap();
+        assert!(check_host_key_in(&f, "carte", 22, &ed).unwrap());
+        assert_eq!(std::fs::read_to_string(&f).unwrap().lines().count(), 2);
     }
 
     #[test]

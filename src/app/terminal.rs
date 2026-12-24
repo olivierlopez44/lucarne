@@ -56,10 +56,8 @@ pub(super) fn start_local_shell(tab: &mut Tab, term_id: u64, prefs: &session::Pr
 /// Démarre le journal de l'onglet dans `folder/<session>/<date>.log`.
 fn start_log(tab: &mut Tab, folder: &std::path::Path) {
     let dir = folder.join(tlog::safe_name(&tab.session.label()));
-    let path = dir.join(format!("{}.log", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
-    let res = std::fs::create_dir_all(&dir).and_then(|_| std::fs::File::create(&path));
-    match res {
-        Ok(f) => {
+    match tlog::create(&dir, &chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()) {
+        Ok((f, path)) => {
             let mut w = tlog::LogWriter::new(std::io::BufWriter::new(f));
             let _ = w.note(&now_text(), &format!("début du journal — {}", tab.session.address()));
             *tab.log.lock().unwrap() = Some(w);
@@ -110,9 +108,21 @@ fn probe_cwd(tab: &Tab, init: bool) -> Task<Msg> {
 }
 
 impl App {
+    /// Rend le clavier au terminal affiché.
+    pub(super) fn focus_terminal(&mut self) -> Task<Msg> {
+        let term = self.active_tab().and_then(|t| t.term.as_ref());
+        term.map_or(Task::none(), |t| iced_term::TerminalView::focus(t.widget_id().clone()))
+    }
+
     /// Terminal : shell, menu, collage, diffusion, journal.
     pub(super) fn update_terminal(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
+            // Collage au clavier : même chemin que le menu (diffusion, abréviations).
+            Msg::Terminal(iced_term::Event::BackendCall(term_id, iced_term::BackendCommand::Paste(txt))) => {
+                if let Some(i) = self.tab_of_term(term_id) {
+                    return self.update(Msg::TermPasteText(self.tabs[i].id, Some(txt)));
+                }
+            }
             Msg::Terminal(iced_term::Event::BackendCall(term_id, cmd)) => {
                 let mut probes = vec![];
                 // Abréviations : « toto » + Entrée → la commande favorite.
@@ -130,7 +140,7 @@ impl App {
                                 if Some(i) == self.active {
                                     if confirm {
                                         self.snippet_confirm = Some((id, erase));
-                                        return Task::none();
+                                        return self.unfocus();
                                     }
                                     return self.send_snippet(id, erase);
                                 }
@@ -149,6 +159,7 @@ impl App {
                                 if t.broadcast_on && matches!(t.files.conn, Conn::Ready(_))
                                     && let Some(x) = t.term.as_mut().filter(|x| x.id != term_id) {
                                         x.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Write(bytes.clone())));
+                                        t.line.feed(bytes);
                                         probes.push(cwd_after(t, bytes));
                                     }
                             }
@@ -192,9 +203,12 @@ impl App {
                         std::thread::spawn(move || {
                             let mut output = output;
                             while let Some(b) = output.blocking_recv() {
-                                if let Some(w) = log.lock().unwrap().as_mut() {
-                                    let _ = w.feed(&b, &now_text());
+                                // Disque plein, clé USB retirée : le journal s'arrête, `Tick` le signale.
+                                let mut w = log.lock().unwrap();
+                                if w.as_mut().is_some_and(|w| w.feed(&b, &now_text()).is_err()) {
+                                    *w = None;
                                 }
+                                drop(w);
                                 if tx.send(b).is_err() {
                                     break;
                                 }
@@ -270,17 +284,19 @@ impl App {
                 }
             }
             Msg::TermPasteText(id, Some(txt)) => {
-                if self.broadcast && self.active.and_then(|a| self.tabs.get(a)).is_some_and(|t| t.id == id && t.broadcast_on) {
-                    for t in self.tabs.iter_mut().filter(|t| t.id != id && t.broadcast_on) {
-                        if let Some(x) = t.term.as_mut() {
-                            x.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Paste(txt.clone())));
-                        }
+                let all = self.broadcast && self.active.and_then(|a| self.tabs.get(a)).is_some_and(|t| t.id == id && t.broadcast_on);
+                let mut tasks = vec![];
+                for t in self.tabs.iter_mut().filter(|t| t.id == id || (all && t.broadcast_on)) {
+                    let Some(x) = t.term.as_mut() else { continue };
+                    x.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Paste(txt.clone())));
+                    if t.id == id {
+                        tasks.push(iced_term::TerminalView::focus(x.widget_id().clone()));
                     }
+                    // Ligne inconnue jusqu'à Entrée : pas d'abréviation sur un texte collé.
+                    t.line.feed(b"\x1b");
+                    tasks.push(cwd_after(t, txt.replace('\n', "\r").as_bytes()));
                 }
-                if let Some(term) = self.tab_index(id).and_then(|i| self.tabs[i].term.as_mut()) {
-                    term.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Paste(txt)));
-                    return iced_term::TerminalView::focus(term.widget_id().clone());
-                }
+                return Task::batch(tasks);
             }
             Msg::TermPasteText(_, None) => {}
             Msg::TermScrollTo(n) => {
@@ -345,6 +361,7 @@ impl App {
                     if let Some(term) = t.term.as_mut() {
                         let bytes = format!("{line}\r").into_bytes();
                         term.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Write(bytes.clone())));
+                        t.line.feed(&bytes);
                         probes.push(cwd_after(t, &bytes));
                         n += 1;
                     }

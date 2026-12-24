@@ -144,7 +144,7 @@ impl App {
                 .style(st::primary)
                 .padding([6, 12])
                 .on_press(Msg::NewSnippet),
-            button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::Shortcut(crate::app::Shortcut::Escape)),
+            hint(button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::CloseSnippets), "Fermer sans enregistrer"),
         ]
         .spacing(10)
         .align_y(Alignment::Center);

@@ -4,31 +4,50 @@
 use super::archive::{fetch_tree, send_tree, worth_tar};
 use super::*;
 
-/// Commande d'écriture d'un envoi : données sur l'entrée standard → `.part`,
-/// droits du fichier remplacé repris, puis renommage. La taille est vérifiée
-/// d'abord : si la connexion coupe, `cat` voit une fin de fichier normale et
-/// l'original serait remplacé par une copie tronquée.
-pub fn upload_cmd(tmp: &str, dest: &str, size: u64) -> String {
+/// Destination `$d` d'un fichier : un lien symbolique est suivi (c'est le
+/// fichier désigné qui est remplacé, pas le lien), et un dossier refusé (`mv`
+/// rangerait le fichier dedans).
+pub(super) const FOLLOW_LINK: &str = r#"if [ -L "$d" ]; then d=$(readlink -f -- "$d") && [ -n "$d" ] || { echo "ce lien symbolique ne mène nulle part" >&2; exit 1; }; fi
+if [ -d "$d" ]; then echo "un dossier porte déjà ce nom" >&2; exit 1; fi"#;
+
+/// Commande d'écriture d'un envoi : données sur l'entrée standard →
+/// `.lucarne-part`, droits du fichier remplacé repris (et son propriétaire si
+/// on est root), puis renommage. La taille est vérifiée d'abord : si la
+/// connexion coupe, `cat` voit une fin de fichier normale et l'original serait
+/// remplacé par une copie tronquée. Pendant l'envoi, la copie d'un fichier
+/// existant n'est lisible que par nous : il est peut-être secret.
+pub fn upload_cmd(dest: &str, size: u64) -> String {
     format!(
-        "cat > {t} && {{ s=$(wc -c < {t} 2>/dev/null || stat -c %s -- {t} 2>/dev/null); [ ${{s:-{size}}} -eq {size} ]; }} && \
-         {{ [ -e {d} ] && chmod \"$(stat -c %a -- {d})\" {t} 2>/dev/null; mv -f -- {t} {d}; }} || {{ rm -f -- {t}; exit 1; }}",
-        t = quote(tmp),
+        r#"d={d}
+{FOLLOW_LINK}
+t="$d.lucarne-part"
+m=$(stat -c %a -- "$d" 2>/dev/null); o=$(stat -c %u:%g -- "$d" 2>/dev/null)
+{{ [ -n "$m" ] && chmod 600 "$t" 2>/dev/null; cat; }} > "$t" && {{ s=$(wc -c < "$t" 2>/dev/null || stat -c %s -- "$t" 2>/dev/null); [ ${{s:-{size}}} -eq {size} ]; }} &&
+{{ [ -n "$m" ] && {{ chown "$o" "$t"; chmod "$m" "$t"; }} 2>/dev/null; mv -f -- "$t" "$d"; }} || {{ rm -f -- "$t"; exit 1; }}"#,
         d = quote(dest)
     )
 }
 
 /// Script lancé en root (sudo) pour déplacer `tmp` vers `dest` dans `dir`,
-/// en reprenant droits + propriétaire du fichier remplacé, ou le
-/// propriétaire du dossier pour un nouvel élément.
+/// en reprenant droits + propriétaire de chaque élément remplacé, ou le
+/// propriétaire du dossier pour un nouvel élément. `chown` d'abord : il efface
+/// le bit setuid.
 pub fn sudo_move_script(tmp: &str, dest: &str, dir: &str) -> String {
     format!(
         r#"t={t}; d={d}; p={p}
+if [ ! -d "$t" ]; then
+{FOLLOW_LINK}
+fi
+like() {{ chown "$(stat -L -c %u:%g -- "$2")" "$1" && chmod "$(stat -L -c %a -- "$2")" "$1"; }}
 if [ -e "$d" ] && [ ! -d "$t" ]; then
-  chmod "$(stat -c %a -- "$d")" "$t" && chown "$(stat -c %u:%g -- "$d")" "$t" || exit 1
+  like "$t" "$d" || exit 1
 else
   chown -R "$(stat -c %u:%g -- "$p")" "$t" || exit 1
 fi
-if [ -d "$t" ] && [ -d "$d" ]; then cp -a "$t/." "$d/" || exit 1; else mv -f -- "$t" "$d" || exit 1; fi"#,
+if [ -d "$t" ] && [ -d "$d" ]; then
+  (cd "$t" && find .) | while IFS= read -r f; do [ ! -e "$d/$f" ] || like "$t/$f" "$d/$f" || exit 1; done || exit 1
+  cp -a "$t/." "$d/" || exit 1
+else mv -f -- "$t" "$d" || exit 1; fi"#,
         t = quote(tmp),
         d = quote(dest),
         p = quote(dir),
@@ -110,7 +129,11 @@ pub(super) async fn check_writable(remote: &Remote, dir: &str) -> Result<(), OpE
 async fn upload_any(remote: &Arc<Remote>, locals: &[PathBuf], remote_dir: &str, sudo: &Sudo, out: &Out) -> Result<String, OpError> {
     if !sudo.enabled {
         check_writable(remote, remote_dir).await?;
-        return Ok(upload_inner(remote, locals, remote_dir, out).await?);
+        return match upload_inner(remote, locals, remote_dir, out).await {
+            // Refus plus loin que le dossier vérifié (sous-dossier, lien symbolique).
+            Err(e) if is_denied(&e) => Err(OpError::Denied(remote.diagnose(remote_dir).await)),
+            r => Ok(r?),
+        };
     }
 
     let names = locals.iter().map(|l| file_name(l)).collect::<Result<Vec<_>, _>>()?;
@@ -122,13 +145,10 @@ async fn upload_any(remote: &Arc<Remote>, locals: &[PathBuf], remote_dir: &str, 
             return Err(OpError::Msg(e));
         }
     };
-    let script: Vec<String> = names.iter().map(|n| sudo_move_script(&join(&tmp_dir, n), &join(remote_dir, n), remote_dir)).collect();
-    let res = remote.sudo(&script.join("\n"), sudo.password.as_deref()).await;
+    let scripts = names.iter().map(|n| sudo_move_script(&join(&tmp_dir, n), &join(remote_dir, n), remote_dir));
+    let res = remote.sudo_scripts(scripts, sudo).await;
     guard.remove().await;
-    let out = res?;
-    if out.code != Some(0) {
-        return Err(OpError::Msg(format!("déplacement avec sudo : {}", out.stderr.trim())));
-    }
+    res?;
     Ok(format!("{sent} · via sudo"))
 }
 
@@ -227,7 +247,7 @@ fn safe_rel(rel: &str) -> bool {
 pub fn parse_tree(text: &str) -> Tree {
     let mut t = Tree::default();
     let mut section = ' ';
-    for line in text.lines() {
+    for line in text.split('\n') {
         match line {
             "#d" => section = 'd',
             "#l" => section = 'l',
@@ -292,7 +312,7 @@ enum Check {
     Unverified,
 }
 
-/// Envoie un fichier dans `dest` (via `.part`), avec MD5 calculé à la volée
+/// Envoie un fichier dans `dest` (via `.lucarne-part`), avec MD5 calculé à la volée
 /// puis comparé à `md5sum` sur la cible. Renvoie le MD5 local.
 async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: &Meter) -> Result<(String, Check), String> {
     let name = dest.rsplit('/').next().unwrap_or(dest).to_string();
@@ -300,9 +320,9 @@ async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: 
     let file = tokio::fs::File::open(local).await.map_err(err)?;
     let size = file.metadata().await.map_err(err)?.len();
     let mut file = file.take(size); // un fichier qui grossit pendant l'envoi : on s'arrête là
-    // Écriture dans un .part puis renommage (le fichier n'apparaît qu'une fois complet).
+    // Écriture à côté puis renommage (le fichier n'apparaît qu'une fois complet).
     // Si le fichier existait, on reprend ses droits (ex. +x d'un binaire ou d'un script).
-    let mut ch = remote.exec(&upload_cmd(&format!("{dest}.part"), dest, size)).await?;
+    let mut ch = remote.exec(&upload_cmd(dest, size)).await?;
 
     let mut buf = vec![0u8; CHUNK];
     let mut hasher = Md5::new();
@@ -312,22 +332,16 @@ async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: 
             break;
         }
         hasher.update(&buf[..n]);
-        ch.data(&buf[..n]).await.map_err(|e| e.to_string())?;
+        if !ch.send(&buf[..n]).await? {
+            break;
+        }
         meter.add(n as u64).await;
     }
-    ch.eof().await.map_err(|e| e.to_string())?;
+    ch.eof().await?;
 
-    let mut code = None;
-    let mut stderr = String::new();
-    while let Some(msg) = ch.wait().await {
-        match msg {
-            ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
-            ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
-            _ => {}
-        }
-    }
-    if code != Some(0) {
-        let why = if stderr.trim().is_empty() { "envoi incomplet, l'ancien fichier est intact" } else { stderr.trim() };
+    let done = ch.output().await.map_err(|e| format!("{name} : {e}"))?;
+    if done.code != Some(0) {
+        let why = if done.stderr.trim().is_empty() { "envoi incomplet, l'ancien fichier est intact" } else { done.stderr.trim() };
         return Err(format!("{name} : {why}"));
     }
 
@@ -341,17 +355,10 @@ async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: 
     }
 }
 
-/// `mkdir -p` de nombreux dossiers, par paquets (ligne de commande bornée
-/// sur les petites cibles).
+/// `mkdir -p` de nombreux dossiers.
 pub(super) async fn mkdirs(remote: &Remote, paths: &[String]) -> Result<(), String> {
-    let mut batch = String::new();
-    for (i, p) in paths.iter().enumerate() {
-        batch.push(' ');
-        batch.push_str(&quote(p));
-        if batch.len() > 16 * 1024 || i + 1 == paths.len() {
-            remote.run_ok(&format!("mkdir -p --{batch}")).await?;
-            batch.clear();
-        }
+    for args in batches(paths.iter().map(|p| quote(p)), " ") {
+        remote.run_ok(&format!("mkdir -p -- {args}")).await?;
     }
     Ok(())
 }
@@ -469,48 +476,56 @@ pub(super) async fn sudo_exec(remote: &Remote, cmd: &str, sudo: &Sudo) -> Result
         (true, Some(_)) => format!("sudo -S -p '' {cmd}"),
         (true, None) => format!("sudo -n {cmd}"),
     };
-    let ch = remote.exec(&full).await?;
+    let mut ch = remote.exec(&full).await?;
     if let (true, Some(pw)) = (sudo.enabled, &sudo.password) {
-        ch.data(format!("{pw}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+        ch.send(format!("{pw}\n").as_bytes()).await?;
+        // Sans fin de saisie, `sudo` attendrait un autre mot de passe si celui-ci est faux.
+        ch.eof().await?;
     }
     Ok(ch)
 }
 
 /// Récupère un fichier distant vers un chemin local (`sudo cat` si besoin).
-async fn fetch(remote: &Remote, remote_path: &str, local: &std::path::Path, sudo: &Sudo, meter: &Meter) -> Result<u64, OpError> {
+/// `false` : il n'existe plus sur la cible.
+async fn fetch(remote: &Remote, remote_path: &str, local: &std::path::Path, sudo: &Sudo, meter: &Meter) -> Result<bool, OpError> {
     let mut ch = sudo_exec(remote, &format!("cat -- {}", quote(remote_path)), sudo).await?;
     // L'éventuel fichier du PC n'est remplacé qu'une fois la copie complète.
     let part = crate::local::PartFile::new(local);
     let mut file = tokio::fs::File::create(&part.part).await.map_err(|e| format!("{} : {e}", local.display()))?;
-    let (mut done, mut code, mut stderr) = (0u64, None, String::new());
-    while let Some(msg) = ch.wait().await {
+    let mut end = Output { stdout: vec![], stderr: String::new(), code: None };
+    while let Some(msg) = ch.next().await? {
         match msg {
             ChannelMsg::Data { data } => {
-                file.write_all(&data).await.map_err(|e| e.to_string())?;
-                done += data.len() as u64;
+                file.write_all(&data).await.map_err(|e| format!("{} : {e}", local.display()))?;
                 meter.add(data.len() as u64).await;
             }
-            ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
-            ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
+            ChannelMsg::ExtendedData { data, .. } => end.stderr.push_str(&String::from_utf8_lossy(&data)),
+            ChannelMsg::ExitStatus { exit_status } => end.code = Some(exit_status),
             _ => {}
         }
     }
-    file.flush().await.map_err(|e| e.to_string())?;
+    file.flush().await.map_err(|e| format!("{} : {e}", local.display()))?;
     drop(file);
-    if code == Some(0) {
+    if end.code == Some(0) {
         part.commit().map_err(|e| format!("{} : {e}", local.display()))?;
-        return Ok(done);
+        return Ok(true);
     }
-    let low = stderr.to_lowercase();
+    if end.stderr.contains(GONE) {
+        return Ok(false);
+    }
+    let low = end.stderr.to_lowercase();
     if sudo.enabled && (low.contains("password is required") || low.contains("incorrect password") || low.contains("try again")) {
         return Err(OpError::SudoPassword);
     }
-    if !sudo.enabled && is_denied(&stderr) {
+    if !sudo.enabled && is_denied(&end.stderr) {
         return Err(OpError::Denied(remote.diagnose(&parent(remote_path)).await));
     }
     let name = remote_path.rsplit('/').next().unwrap_or(remote_path);
-    Err(OpError::Msg(format!("{name} : {}", stderr.trim())))
+    Err(OpError::Msg(format!("{name} : {}", end.why())))
 }
+
+/// Fichier supprimé entre le listage et sa lecture.
+const GONE: &str = "No such file or directory";
 
 impl Remote {
     /// Arborescence d'un dossier (via sudo si demandé, pour les dossiers
@@ -527,11 +542,14 @@ impl Remote {
         if !sudo.enabled && is_denied(&out.stderr) {
             return Err(OpError::Denied(self.diagnose(dir).await));
         }
-        if out.code != Some(0) {
-            let err = out.stderr.trim();
-            return Err(OpError::Msg(if err.is_empty() { format!("impossible de lister {dir}") } else { err.to_string() }));
+        let text = String::from_utf8_lossy(&out.stdout);
+        // Journal tourné, fichier temporaire : ce qui disparaît pendant le
+        // listage n'empêche pas de prendre le reste.
+        let only_gone = out.code.is_some() && text.contains("\n#f\n") && out.stderr.lines().all(|l| l.contains(GONE));
+        if out.code != Some(0) && !only_gone {
+            return Err(OpError::Msg(format!("{dir} : {}", out.why())));
         }
-        Ok(parse_tree(&String::from_utf8_lossy(&out.stdout)))
+        Ok(parse_tree(&text))
     }
 }
 
@@ -556,18 +574,21 @@ async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out)
     };
     // Les dossiers sont développés en fichiers ; leur arborescence est
     // recréée sur le PC (dossiers vides compris).
-    let mut files: Vec<(String, PathBuf, u64)> = vec![];
+    // Dernier champ : trouvé dans un dossier, et non choisi lui-même.
+    let mut files: Vec<(String, PathBuf, u64, bool)> = vec![];
     let mut trees = vec![];
+    let batch = items.len() > 1;
     let (mut dirs, mut links, mut renamed) = (0usize, 0usize, 0usize);
     for it in items {
-        // Nom déjà adapté par l'appelant (`local::local_name`) : compté aussi.
+        // Nom déjà adapté par l'appelant (`local_paths`) : compté aussi, sauf
+        // celui d'un fichier seul, qui a pu être choisi à la main.
         let name = it.remote.rsplit('/').next().unwrap_or_default();
-        let fixed = crate::local::windows_name(name);
-        if cfg!(windows) && fixed != name && it.local.file_name().is_some_and(|n| n.to_string_lossy() == fixed) {
+        let given = it.local.file_name().unwrap_or_default().to_string_lossy();
+        if cfg!(windows) && given != name && (batch || given == crate::local::windows_name(name)) {
             renamed += 1;
         }
         if !it.is_dir {
-            files.push((it.remote, it.local, it.size));
+            files.push((it.remote, it.local, it.size, false));
             continue;
         }
         let tree = remote.tree(&it.remote, sudo).await?;
@@ -583,7 +604,7 @@ async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out)
         if worth_tar(inner.len(), inner.iter().map(|f| f.2).sum()) {
             trees.push((it.remote, inner));
         } else {
-            files.extend(inner.into_iter().map(|(local, rel, size)| (join(&it.remote, &rel), local, size)));
+            files.extend(inner.into_iter().map(|(local, rel, size)| (join(&it.remote, &rel), local, size, true)));
         }
         renamed += names.renamed;
     }
@@ -596,17 +617,24 @@ async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out)
         // Ce que `tar` n'a pas donné est repris fichier par fichier, avec
         // les diagnostics habituels (droits, sudo).
         let left = fetch_tree(remote, &dir, want, sudo, &meter).await?;
-        files.extend(left.into_iter().map(|(rel, local)| (join(&dir, &rel), local, 0)));
+        files.extend(left.into_iter().map(|(rel, local)| (join(&dir, &rel), local, 0, true)));
     }
+    let mut gone = 0;
     {
         let meter = &meter;
-        let mut jobs = stream::iter(files.into_iter().map(|(r, l, _)| async move { fetch(remote, &r, &l, sudo, meter).await }))
+        let mut jobs = stream::iter(files.into_iter().map(|(r, l, _, inner)| async move { (fetch(remote, &r, &l, sudo, meter).await, inner, r) }))
             .buffer_unordered(PARALLEL);
         // Première erreur : on arrête tout (les canaux en cours sont fermés).
-        while let Some(r) = jobs.next().await {
-            r?;
+        while let Some((there, inner, path)) = jobs.next().await {
+            if !there? {
+                if !inner {
+                    return Err(OpError::Msg(format!("{} : n'existe plus sur la cible", path.rsplit('/').next().unwrap_or_default())));
+                }
+                gone += 1;
+            }
         }
     }
+    let count = count - gone;
     meter.flush().await;
     let size = human_size(meter.done.load(Ordering::Relaxed));
     let mut msg = match (single, dirs) {
@@ -619,6 +647,9 @@ async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out)
             if d > 1 { "s" } else { "" }
         ),
     };
+    if gone > 0 {
+        msg.push_str(&format!(" · {gone} disparu(s) de la cible entre-temps"));
+    }
     if links > 0 {
         msg.push_str(&format!(" · {links} lien(s) symbolique(s) ignoré(s)"));
     }
@@ -677,6 +708,13 @@ impl LocalTree {
         }
         path
     }
+}
+
+/// Chemins du PC, dans `dir`, d'éléments (nom, dossier ?) d'un même dossier
+/// de la cible : noms adaptés à Windows, tous différents.
+pub fn local_paths<'a>(dir: &std::path::Path, items: impl IntoIterator<Item = (&'a str, bool)>) -> Vec<PathBuf> {
+    let mut names = LocalTree::new(dir, cfg!(windows));
+    items.into_iter().map(|(name, is_dir)| names.place(name, is_dir)).collect()
 }
 
 /// MD5 d'un fichier du PC, en hexadécimal.
@@ -827,15 +865,47 @@ mod tests {
             std::fs::write(&dest, b"ancien").unwrap();
             std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o750)).unwrap();
             let ds = dest.display().to_string();
-            let (code, _, err) = run_sh(sh.clone(), &upload_cmd(&format!("{ds}.part"), &ds, 15), b"nouveau contenu");
+            let (code, _, err) = run_sh(sh.clone(), &upload_cmd(&ds, 15), b"nouveau contenu");
             assert_eq!(code, 0, "[{name}] {err}");
             assert_eq!(std::fs::read(&dest).unwrap(), b"nouveau contenu");
             assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o750, "[{name}]");
-            assert!(!d.join("run.sh.part").exists(), "[{name}] pas de .part qui traîne");
+            assert!(!d.join("run.sh.lucarne-part").exists(), "[{name}] pas de copie qui traîne");
             // Connexion coupée en route : l'original reste entier.
-            let (code, ..) = run_sh(sh, &upload_cmd(&format!("{ds}.part"), &ds, 100), b"tronq");
-            assert!(code != 0 && !d.join("run.sh.part").exists(), "[{name}]");
+            let (code, ..) = run_sh(sh, &upload_cmd(&ds, 100), b"tronq");
+            assert!(code != 0 && !d.join("run.sh.lucarne-part").exists(), "[{name}]");
             assert_eq!(std::fs::read(&dest).unwrap(), b"nouveau contenu", "[{name}]");
+            // Pendant l'envoi d'un fichier existant, sa copie n'est lisible que par nous.
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o444)).unwrap();
+            let spy = upload_cmd(&ds, 1).replace("cat; }", "cat; stat -c %a \"$t\" >&2; }");
+            let (code, _, err) = run_sh(sh, &spy, b"x");
+            assert_eq!((code, err.trim()), (0, "600"), "[{name}]");
+            assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o444, "[{name}]");
+        }
+    }
+
+    /// `app.conf → versions/v1.conf` : le fichier désigné est remplacé, le lien reste.
+    #[cfg(unix)]
+    #[test]
+    fn envoi_a_travers_un_lien_symbolique() {
+        for (name, sh) in shells() {
+            let d = temp_dir(&format!("uplink-{name}"));
+            std::fs::create_dir(d.join("versions")).unwrap();
+            std::fs::write(d.join("versions/v1.conf"), b"ancien").unwrap();
+            std::os::unix::fs::symlink("versions/v1.conf", d.join("app.conf")).unwrap();
+            std::os::unix::fs::symlink("versions", d.join("dossier")).unwrap();
+            std::fs::write(d.join("recu"), b"root").unwrap();
+            let p = |x: &str| d.join(x).display().to_string();
+            let is_link = || std::fs::symlink_metadata(d.join("app.conf")).unwrap().is_symlink();
+            let text = || std::fs::read_to_string(d.join("versions/v1.conf")).unwrap();
+
+            let (code, _, err) = run_sh(sh.clone(), &upload_cmd(&p("app.conf"), 4), b"neuf");
+            assert_eq!((code, is_link(), text().as_str()), (0, true, "neuf"), "[{name}] {err}");
+            let (code, _, err) = run_sh(sh.clone(), &sudo_move_script(&p("recu"), &p("app.conf"), &p("")), b"");
+            assert_eq!((code, is_link(), text().as_str()), (0, true, "root"), "[{name}] {err}");
+            // Un fichier ne se range pas dans le dossier du même nom.
+            let (code, _, err) = run_sh(sh, &upload_cmd(&p("dossier"), 1), b"x");
+            assert!(code != 0 && err.contains("dossier porte déjà"), "[{name}] {err}");
+            assert_eq!(std::fs::read_dir(d.join("versions")).unwrap().count(), 1, "[{name}]");
         }
     }
 
@@ -845,7 +915,7 @@ mod tests {
         for (name, sh) in shells() {
             let d = temp_dir(&format!("upnew-{name}"));
             let ds = d.join("neuf l'eau.bin").display().to_string();
-            let (code, _, err) = run_sh(sh, &upload_cmd(&format!("{ds}.part"), &ds, 3), &[1, 2, 3]);
+            let (code, _, err) = run_sh(sh, &upload_cmd(&ds, 3), &[1, 2, 3]);
             assert_eq!(code, 0, "[{name}] {err}");
             assert_eq!(std::fs::read(&ds).unwrap(), [1, 2, 3]);
         }
@@ -869,6 +939,11 @@ mod tests {
             std::fs::create_dir_all(tmp.join("conf.d")).unwrap();
             std::fs::write(tmp.join("conf.d/b.conf"), b"b").unwrap();
             std::fs::write(dst.join("conf.d/a.conf"), b"a").unwrap();
+            // … et ce qui est remplacé garde ses droits, dossier compris.
+            std::fs::write(tmp.join("conf.d/secret"), b"neuf").unwrap();
+            std::fs::write(dst.join("conf.d/secret"), b"vieux").unwrap();
+            std::fs::set_permissions(dst.join("conf.d/secret"), std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(dst.join("conf.d"), std::fs::Permissions::from_mode(0o750)).unwrap();
 
             let p = |x: &PathBuf| x.display().to_string();
             for f in ["app.conf", "conf.d"] {
@@ -879,6 +954,8 @@ mod tests {
             assert_eq!(std::fs::read(dst.join("app.conf")).unwrap(), b"nouveau");
             assert_eq!(std::fs::metadata(dst.join("app.conf")).unwrap().permissions().mode() & 0o777, 0o640, "[{name}]");
             assert!(dst.join("conf.d/a.conf").exists() && dst.join("conf.d/b.conf").exists(), "[{name}] fusion");
+            let mode = |f: &str| std::fs::metadata(dst.join(f)).unwrap().permissions().mode() & 0o777;
+            assert_eq!((std::fs::read(dst.join("conf.d/secret")).unwrap().as_slice(), mode("conf.d/secret"), mode("conf.d")), (&b"neuf"[..], 0o600, 0o750), "[{name}]");
         }
     }
 }

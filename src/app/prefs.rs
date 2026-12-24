@@ -83,13 +83,15 @@ impl App {
                 self.close_screens();
                 self.history_open = true;
             }
-            Msg::CloseHistory => self.history_open = false,
+            Msg::CloseHistory => self.close_screens(),
             Msg::HistoryQuery(q) => self.history_query = q,
             Msg::HistoryClear => {
                 if self.history_confirm_clear {
-                    let _ = history::clear();
-                    self.history.clear();
                     self.history_confirm_clear = false;
+                    match history::clear() {
+                        Ok(()) => self.history.clear(),
+                        Err(e) => self.notify(format!("Erreur : historique non effacé : {e}")),
+                    }
                 } else {
                     self.history_confirm_clear = true;
                 }

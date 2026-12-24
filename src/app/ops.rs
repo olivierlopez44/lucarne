@@ -103,6 +103,8 @@ impl App {
                     let first = t.files.entries.iter().find(|e| t.files.selected.contains(&e.name));
                     let mode = first.and_then(|e| e.mode).map(|m| format!("{:o}", m & 0o7777)).unwrap_or_else(|| "755".into());
                     t.files.chmod = Some(mode);
+                    (t.files.new_dir, t.files.rename) = (None, None);
+                    return iced::widget::operation::focus(inline_id());
                 }
             }
             Msg::ChmodInput(v) => {
@@ -137,7 +139,7 @@ impl App {
                     Err(OpError::SudoPassword) => {
                         tab.sudo_pw = None;
                         tab.files.sudo_ask = Some(pending);
-                        return Task::none();
+                        return iced::widget::operation::focus(sudo_id());
                     }
                     Err(OpError::Msg(e)) => tab.files.status = format!("Erreur : {e}"),
                 }
@@ -164,6 +166,7 @@ impl App {
                 if let Some(t) = self.active_tab() {
                     t.files.denied = None;
                     t.files.status = "Écriture annulée".into();
+                    return next_upload(t);
                 }
             }
             Msg::SudoInput(v) => {
@@ -183,12 +186,14 @@ impl App {
                     t.files.sudo_ask = None;
                     t.files.sudo_input.clear();
                     t.files.status = "Écriture annulée".into();
+                    return next_upload(t);
                 }
             }
             Msg::NewDirStart => {
                 if let Some(t) = self.active_tab() {
                     t.files.new_dir = Some(String::new());
-                    t.files.rename = None;
+                    (t.files.rename, t.files.chmod) = (None, None);
+                    return iced::widget::operation::focus(inline_id());
                 }
             }
             Msg::NewDirName(n) => {
@@ -207,25 +212,24 @@ impl App {
             }
             Msg::RenameStart => {
                 if let Some(t) = self.active_tab() {
-                    t.files.rename = t.files.selected_entry().map(|e| e.name.clone());
-                    t.files.new_dir = None;
+                    let f = &mut t.files;
+                    f.rename = f.selected_entry().map(|e| (remote::join(&f.cwd, &e.name), e.name.clone()));
+                    (f.new_dir, f.chmod) = (None, None);
+                    return Task::batch([iced::widget::operation::focus(inline_id()), iced::widget::operation::select_all(inline_id())]);
                 }
             }
             Msg::RenameName(n) => {
-                if let Some(t) = self.active_tab() {
-                    t.files.rename = Some(n);
+                if let Some((_, name)) = self.active_tab().and_then(|t| t.files.rename.as_mut()) {
+                    *name = n;
                 }
             }
             Msg::RenameOk => {
                 if let Some(t) = self.active_tab() {
-                    let (Some(old), Some(new)) = (t.files.selected_entry().map(|e| e.name.clone()), t.files.rename.take()) else {
-                        return Task::none();
-                    };
-                    if new.trim().is_empty() || new == old {
+                    let Some((from, new)) = t.files.rename.take() else { return Task::none() };
+                    let to = remote::join(&remote::parent(&from), new.trim());
+                    if new.trim().is_empty() || to == from {
                         return Task::none();
                     }
-                    let from = remote::join(&t.files.cwd, &old);
-                    let to = remote::join(&t.files.cwd, new.trim());
                     return run_pending(t, Pending::Rename(from, to));
                 }
             }
@@ -249,6 +253,7 @@ impl App {
                 if let Some(t) = self.active_tab() {
                     t.files.new_dir = None;
                     t.files.rename = None;
+                    t.files.chmod = None;
                     t.files.confirm_delete = false;
                 }
             }

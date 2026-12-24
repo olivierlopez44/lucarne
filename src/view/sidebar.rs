@@ -225,10 +225,13 @@ impl App {
 
         // Actions visibles seulement au survol, pour garder la liste épurée.
         if hovered {
-            let star = button(icon(ic::STAR).size(13).color(if s.favorite { st::c().star } else { st::c().muted }))
-                .style(st::ghost)
-                .padding(5)
-                .on_press(Msg::ToggleFavorite(s.id));
+            let star = hint(
+                button(icon(ic::STAR).size(13).color(if s.favorite { st::c().star } else { st::c().muted }))
+                    .style(st::ghost)
+                    .padding(5)
+                    .on_press(Msg::ToggleFavorite(s.id)),
+                if s.favorite { "Retirer des favoris" } else { "Ajouter aux favoris" },
+            );
             let edit = hint(button(icon(ic::PENCIL).size(13)).style(st::ghost).padding(5).on_press(Msg::EditSession(s.id)), "Modifier");
             let dup = hint(button(icon(ic::COPY).size(13)).style(st::ghost).padding(5).on_press(Msg::DuplicateSession(s.id)), "Dupliquer la session");
             let more: Element<Msg> = if open {
@@ -243,7 +246,7 @@ impl App {
             let del: Element<Msg> = if confirm {
                 button(text("Supprimer").size(11)).style(st::danger_soft).padding([3, 7]).on_press(Msg::DeleteSession(s.id)).into()
             } else {
-                button(icon(ic::TRASH).size(13)).style(st::ghost_danger).padding(5).on_press(Msg::DeleteSession(s.id)).into()
+                hint(button(icon(ic::TRASH).size(13)).style(st::ghost_danger).padding(5).on_press(Msg::DeleteSession(s.id)), "Supprimer la session").into()
             };
             line = line.push(row![more, star, dup, edit, del].align_y(Alignment::Center));
         } else if let Some(t) = tab {
@@ -286,7 +289,7 @@ impl App {
             if t.log_path.is_some() {
                 chip = chip.push(hint(text("REC").size(9.5).font(st::UI_SEMI).color(st::c().danger), "Journal en cours"));
             }
-            chip = chip.push(button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::CloseTab(i)));
+            chip = chip.push(hint(button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::CloseTab(i)), "Fermer l'onglet (Ctrl+Maj+W)"));
             r = r.push(
                 button(chip)
                 .style(st::tab(active))
@@ -361,7 +364,7 @@ impl App {
                     .style(st::primary)
                     .padding([7, 12])
                     .on_press_maybe((!self.broadcast_line.trim().is_empty() && n > 0).then_some(Msg::BroadcastSend)),
-                button(icon(ic::X).size(13)).style(st::ghost).padding(6).on_press(Msg::ToggleBroadcast),
+                hint(button(icon(ic::X).size(13)).style(st::ghost).padding(6).on_press(Msg::ToggleBroadcast), "Arrêter la diffusion"),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -383,7 +386,7 @@ impl App {
                     row![
                         icon(ico).size(14).color(color),
                         text(&t.text).size(12.5).wrapping(iced::widget::text::Wrapping::WordOrGlyph).width(Length::Fill),
-                        button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::ToastClose(t.id)),
+                        hint(button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::ToastClose(t.id)), "Fermer"),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),

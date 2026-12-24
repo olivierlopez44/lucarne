@@ -103,16 +103,10 @@ fn plan(local: PathBuf, remote: String, dirs: Vec<String>, files: Vec<(String, P
 /// `md5sum`, manque dans le résultat : il compte alors comme différent.
 async fn md5_many(remote: &Remote, dir: &str, names: &[String], sudo: &Sudo) -> Result<HashMap<String, String>, OpError> {
     let mut sums = HashMap::new();
-    let mut batch = String::new();
-    for (i, n) in names.iter().enumerate() {
-        batch.push(' ');
-        batch.push_str(&quote(n));
-        if batch.len() > 16 * 1024 || i + 1 == names.len() {
-            let cmd = format!("cd -- {} && md5sum --{batch}", quote(dir));
-            let out = if sudo.enabled { remote.sudo(&cmd, sudo.password.as_deref()).await? } else { remote.run(&format!("sh -c {}", quote(&cmd))).await? };
-            sums.extend(parse_sums(&String::from_utf8_lossy(&out.stdout)));
-            batch.clear();
-        }
+    for args in batches(names.iter().map(|n| quote(n)), " ") {
+        let cmd = format!("cd -- {} && md5sum -- {args}", quote(dir));
+        let out = if sudo.enabled { remote.sudo(&cmd, sudo.password.as_deref()).await? } else { remote.run(&format!("sh -c {}", quote(&cmd))).await? };
+        sums.extend(parse_sums(&String::from_utf8_lossy(&out.stdout)));
     }
     Ok(sums)
 }
@@ -147,13 +141,8 @@ async fn send_inner(remote: &Arc<Remote>, plan: &Plan, sudo: &Sudo, out: &Out) -
             parents.dedup();
             mkdirs(remote, &parents).await?;
             let n = send_files(remote, files(&tmp), &meter, out).await?;
-            for script in place_scripts(plan, &tmp) {
-                let o = remote.sudo(&script, sudo.password.as_deref()).await?;
-                if o.code != Some(0) {
-                    return Err(OpError::Msg(format!("déplacement avec sudo : {}", o.stderr.trim())));
-                }
-            }
-            Ok(n)
+            remote.sudo_scripts(place_scripts(plan, &tmp), sudo).await?;
+            Ok::<_, OpError>(n)
         }
         .await;
         guard.remove().await;
@@ -170,7 +159,7 @@ async fn send_inner(remote: &Arc<Remote>, plan: &Plan, sudo: &Sudo, out: &Out) -
     Ok(if sudo.enabled { format!("{msg} · via sudo") } else { msg })
 }
 
-/// Scripts root de mise en place, par paquets (ligne de commande bornée).
+/// Scripts root de mise en place : dossiers, puis fichiers.
 fn place_scripts(plan: &Plan, tmp: &str) -> Vec<String> {
     let dirs = plan.new_dirs.iter().map(|d| {
         let d = join(&plan.remote, d);
@@ -180,7 +169,7 @@ fn place_scripts(plan: &Plan, tmp: &str) -> Vec<String> {
         let dest = join(&plan.remote, &c.rel);
         sudo_move_script(&join(tmp, &c.rel), &dest, &parent(&dest))
     });
-    dirs.chain(files).collect::<Vec<_>>().chunks(40).map(|c| c.join("\n")).collect()
+    dirs.chain(files).collect()
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use iced::Subscription;
 use std::hash::{Hash, Hasher};
 use std::io::Result;
 use std::sync::Arc;
-use tokio::sync::mpsc::{self, Receiver};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::sync::Mutex;
 
 #[derive(Debug, Clone)]
@@ -41,12 +41,12 @@ pub struct Terminal {
     /// Ajout Lucarne.
     pub(crate) pass_keys: Vec<(InputKind, iced_core::keyboard::Modifiers)>,
     pub(crate) backend: backend::Backend,
-    backend_event_rx: Arc<Mutex<Receiver<AlacrittyEvent>>>,
+    backend_event_rx: Arc<Mutex<UnboundedReceiver<AlacrittyEvent>>>,
 }
 
 impl Terminal {
     pub fn new(id: u64, settings: Settings) -> Result<Self> {
-        let (backend_event_tx, backend_event_rx) = mpsc::channel(100);
+        let (backend_event_tx, backend_event_rx) = mpsc::unbounded_channel();
         let theme = Theme::new(settings.theme);
         let font = TermFont::new(settings.font);
 
@@ -74,7 +74,7 @@ impl Terminal {
         input: mpsc::UnboundedSender<backend::RemoteInput>,
         output: mpsc::UnboundedReceiver<Vec<u8>>,
     ) -> Self {
-        let (backend_event_tx, backend_event_rx) = mpsc::channel(100);
+        let (backend_event_tx, backend_event_rx) = mpsc::unbounded_channel();
         Self {
             id,
             widget_id: iced::widget::Id::unique(),
@@ -171,7 +171,7 @@ impl Terminal {
 #[derive(Clone)]
 struct TerminalSubscriptionData {
     id: u64,
-    event_receiver: Arc<Mutex<Receiver<AlacrittyEvent>>>,
+    event_receiver: Arc<Mutex<UnboundedReceiver<AlacrittyEvent>>>,
 }
 
 impl Hash for TerminalSubscriptionData {
@@ -186,27 +186,13 @@ fn terminal_subscription_stream(
     let id = data.id;
     let event_receiver = data.event_receiver.clone();
     iced::stream::channel(1000, async move |mut output| {
-        let mut shutdown = false;
-        loop {
-            let mut event_receiver = event_receiver.lock().await;
-            match event_receiver.recv().await {
-                Some(event) => {
-                    if let AlacrittyEvent::Exit = event {
-                        shutdown = true
-                    };
-
-                    output
-                        .send(Event::BackendCall(id, backend::Command::ProcessAlacrittyEvent(event)))
-                        .await
-                        .unwrap_or_else(|_| {
-                            panic!("iced_term stream {}: sending BackendEventReceived event is failed", id)
-                        });
-                },
-                None => {
-                    if !shutdown {
-                        panic!("iced_term stream {}: terminal event channel closed unexpected", id);
-                    }
-                },
+        // Terminal supprimé : le flux se termine (il paniquait, ou tournait à
+        // vide). Modifié par Lucarne.
+        let mut events = event_receiver.lock().await;
+        while let Some(event) = events.recv().await {
+            let event = Event::BackendCall(id, backend::Command::ProcessAlacrittyEvent(event));
+            if output.send(event).await.is_err() {
+                break;
             }
         }
     })

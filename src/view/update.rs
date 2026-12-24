@@ -21,7 +21,7 @@ impl App {
                     icon(ic::DOWNLOAD).size(14).color(st::c().accent),
                     column![text(title).size(12.5).font(st::UI_MEDIUM), text(detail).size(11).color(st::c().muted)].spacing(1).width(Length::Fill),
                     button(text(action).size(12.5)).style(st::primary).padding([7, 12]).on_press(msg),
-                    button(icon(ic::X).size(13)).style(st::ghost).padding(6).on_press(Msg::UpdateHide),
+                    hint(button(icon(ic::X).size(13)).style(st::ghost).padding(6).on_press(Msg::UpdateHide), "Masquer"),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),

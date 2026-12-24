@@ -434,7 +434,12 @@ async fn ecraser_garde_les_droits_meme_binaire_en_cours() {
     ok(finish(remote::upload(r.clone(), l.join("run.sh"), d.clone(), Sudo::default())).await);
     assert_eq!(sh(&r, &format!("stat -c %a {d}/run.sh")).await, "750", "droits conservés");
     assert_eq!(sh(&r, &format!("{d}/run.sh")).await, "v2");
-    assert_eq!(sh(&r, &format!("ls {d}")).await, "run.sh", "pas de .part qui traîne");
+    assert_eq!(sh(&r, &format!("ls {d}")).await, "run.sh", "pas de copie qui traîne");
+    // À travers un lien : le fichier désigné est remplacé, le lien reste.
+    sh(&r, &format!("ln -s run.sh {d}/courant")).await;
+    std::fs::write(l.join("courant"), "#!/bin/sh\necho v3\n").unwrap();
+    ok(finish(remote::upload(r.clone(), l.join("courant"), d.clone(), Sudo::default())).await);
+    assert_eq!(sh(&r, &format!("readlink {d}/courant; {d}/run.sh")).await, "run.sh\nv3");
 }
 
 #[tokio::test]
@@ -450,6 +455,10 @@ async fn renommer_supprimer_creer() {
     let (_, entries) = r.list(&d).await.unwrap();
     let names: Vec<_> = entries.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(names, ["nouveau dossier", "a renommé"]);
+    // Nom déjà pris : refusé, rien n'est écrasé ni rangé dans le dossier.
+    let res = r.rename(&format!("{d}/a renommé"), &format!("{d}/nouveau dossier"), &no).await;
+    assert!(format!("{res:?}").contains("existe déjà"), "{res:?}");
+    assert_eq!(r.list(&d).await.unwrap().1.len(), 2);
 }
 
 // ---------------------------------------------------------------- droits et sudo

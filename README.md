@@ -57,6 +57,12 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 
 - **Bureau à distance RDP** (Windows, xrdp) dans un onglet, à la taille exacte de la fenêtre. Toujours chiffré, certificat vérifié à chaque connexion. Testé avec un serveur simulé, pas encore avec un vrai Windows.
 
+**Nouveau dans la 0.6.1** : que des corrections, après une relecture complète du code.
+
+- **Transferts** : droits et propriétaire gardés partout, un fichier disparu ou un lot interrompu n'est plus passé sous silence, `README` et `readme` ne s'écrasent plus sous Windows.
+- **Connexion** : un gros collage ne bloque plus le terminal, « Annuler » abandonne vraiment, les serveurs qui demandent le mot de passe par une question sont acceptés.
+- **Fenêtre** : une fiche commencée ou un transfert en attente demande confirmation avant de fermer.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images

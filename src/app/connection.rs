@@ -37,13 +37,16 @@ pub(super) fn begin_connect(tab: &mut Tab) -> Task<Msg> {
         return Task::none();
     }
     tab.files.conn = Conn::Connecting;
-    let id = tab.id;
-    Task::perform(remote::connect(params(tab)), move |r| Msg::Connected(id, r))
+    connect(tab)
 }
 
-fn reconnect(tab: &Tab) -> Task<Msg> {
+/// Nouvelle tentative. La précédente est abandonnée : son échec, arrivé en
+/// retard, effacerait la réussite de celle-ci.
+fn connect(tab: &mut Tab) -> Task<Msg> {
     let id = tab.id;
-    Task::perform(remote::connect(params(tab)), move |r| Msg::Connected(id, r))
+    let (task, handle) = Task::perform(remote::connect(params(tab)), move |r| Msg::Connected(id, r)).abortable();
+    tab.files.connect_task = Some(handle.abort_on_drop());
+    task
 }
 
 pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
@@ -63,6 +66,9 @@ pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
         tab.files.current_download = None;
         tab.files.drag_out = None;
         tab.files.sync = None;
+        tab.files.listing.cancel();
+        // Fichier en édition qui partait : renvoyé à la reconnexion.
+        tab.files.edits.iter_mut().filter(|e| e.uploading).for_each(|e| e.stamp = None);
         tab.tunnels.clear();
         tab.menu = None;
     }
@@ -125,6 +131,13 @@ impl App {
             Msg::Connected(id, res) => {
                 let Some(i) = self.tab_index(id) else { return Task::none() };
                 let tab = &mut self.tabs[i];
+                // Annulée entre-temps.
+                if !matches!(tab.files.conn, Conn::Connecting | Conn::Lost { .. }) {
+                    if let Ok(r) = res {
+                        tokio::spawn(async move { r.close().await });
+                    }
+                    return Task::none();
+                }
                 tab.files.secret.clear();
                 tab.files.relay_secret.clear();
                 match res {
@@ -160,6 +173,15 @@ impl App {
                             _ => tab.files.conn = Conn::Failed(e),
                         }
                     }
+                }
+            }
+            Msg::CancelConnect => {
+                if let Some(t) = self.active_tab() {
+                    if let Some(v) = &mut t.vnc {
+                        v.stop();
+                    }
+                    t.files.connect_task = None;
+                    t.files.conn = Conn::Failed("Connexion annulée".to_string().into());
                 }
             }
             Msg::TrustHost | Msg::ReplaceHostKey => {
@@ -224,6 +246,10 @@ impl App {
                     if let Some(v) = &mut tab.vnc {
                         v.wake();
                     }
+                    if tab.log_path.is_some() && tab.log.lock().unwrap().is_none() {
+                        tab.log_path = None;
+                        tab.files.status = "Erreur : journal arrêté, écriture impossible (disque plein ?)".into();
+                    }
                     // Fichiers en édition : renvoi dès qu'ils changent sur le PC.
                     tasks.extend(poll_edits(tab));
                     if let Conn::Lost { attempts, last_try, in_flight, .. } = &mut tab.files.conn
@@ -231,7 +257,7 @@ impl App {
                             *attempts += 1;
                             *last_try = Instant::now();
                             *in_flight = true;
-                            tasks.push(if tab.vnc.is_some() { open_vnc(tab) } else { reconnect(tab) });
+                            tasks.push(if tab.vnc.is_some() { open_vnc(tab) } else { connect(tab) });
                         }
                 }
                 return Task::batch(tasks);
@@ -245,6 +271,7 @@ impl App {
             }
             Msg::StopReconnect => {
                 if let Some(t) = self.active_tab() {
+                    t.files.connect_task = None;
                     t.files.conn = Conn::Failed(ConnectError::Other("Reconnexion arrêtée".into()));
                     if let Some(v) = &mut t.vnc {
                         v.stop();

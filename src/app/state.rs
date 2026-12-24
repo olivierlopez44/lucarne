@@ -19,7 +19,8 @@ pub(crate) struct FileMenu {
 #[derive(Debug, Default)]
 pub(crate) struct KeyAssist {
     pub(crate) password: String,
-    pub(crate) busy: bool,
+    /// Installation en cours ; la lâcher l'abandonne (autre fiche ouverte).
+    pub(crate) task: Option<iced::task::Handle>,
     pub(crate) result: Option<Result<String, String>>,
 }
 
@@ -204,6 +205,8 @@ pub(crate) struct Files {
     /// Dernier panneau cliqué : celui que visent F2, Suppr et Ctrl+A.
     pub(crate) last_pane: Pane,
     pub(crate) conn: Conn,
+    /// Tentative de connexion ; la lâcher l'abandonne.
+    pub(crate) connect_task: Option<iced::task::Handle>,
     pub(crate) secret: String,
     pub(crate) relay_secret: String,
     pub(crate) cwd: String,
@@ -213,8 +216,13 @@ pub(crate) struct Files {
     pub(crate) anchor: Option<String>,
     pub(crate) hovered: Option<String>,
     pub(crate) new_dir: Option<String>,
-    pub(crate) rename: Option<String>,
+    /// Renommage : chemin complet de l'élément (on peut cliquer ailleurs
+    /// pendant la saisie) et nouveau nom.
+    pub(crate) rename: Option<(String, String)>,
     pub(crate) confirm_delete: bool,
+    /// Listages demandés, en attente de réponse (voir `Listing`).
+    pub(crate) listing: Listing,
+    pub(crate) local_listing: Listing,
     /// Envois en attente : dossier de la cible (celui affiché au moment du
     /// choix, on peut naviguer ensuite) et élément du PC.
     pub(crate) queue: VecDeque<(String, PathBuf)>,
@@ -278,6 +286,10 @@ pub(crate) struct RemoteEdit {
     pub(crate) remote_path: String,
     pub(crate) local: PathBuf,
     pub(crate) stamp: Option<(SystemTime, u64)>,
+    /// Modifié sur le PC, pas encore arrivé sur la cible.
+    pub(crate) unsent: bool,
+    /// « Arrêter de suivre » demandé alors que `unsent` : à confirmer.
+    pub(crate) abandon: bool,
     pub(crate) uploading: bool,
     pub(crate) saves: u32,
     /// MD5 de la version de la cible sur laquelle repose la copie locale
@@ -288,6 +300,34 @@ pub(crate) struct RemoteEdit {
     /// Le fichier a changé sur la cible depuis : MD5 de leur version, en
     /// attente d'un choix (écraser, ouvrir leur version, plus tard).
     pub(crate) conflict: Option<String>,
+}
+
+/// Listage en attente. Seule la réponse au dernier demandé compte : une cible
+/// lente peut répondre dans le désordre quand on navigue vite.
+#[derive(Debug, Default)]
+pub(crate) struct Listing(Option<(u64, Instant)>);
+
+impl Listing {
+    pub(super) fn start(&mut self) -> u64 {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0 = Some((n, Instant::now()));
+        n
+    }
+    /// La réponse `n` est-elle celle qu'on attend ? Si oui, elle ne l'est plus.
+    pub(super) fn finish(&mut self, n: u64) -> bool {
+        self.0.take_if(|(x, _)| *x == n).is_some()
+    }
+    pub(super) fn cancel(&mut self) {
+        self.0 = None;
+    }
+    pub(crate) fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+    /// Assez long pour être signalé (sinon l'affichage clignoterait).
+    pub(crate) fn slow(&self) -> bool {
+        self.0.is_some_and(|(_, t)| t.elapsed() > Duration::from_millis(300))
+    }
 }
 
 /// Fermeture demandée alors que du travail serait perdu.

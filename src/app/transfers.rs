@@ -2,22 +2,24 @@
 
 use super::*;
 
-/// Récupère des éléments du dossier courant de la cible vers `dir` sur le
-/// PC (dossiers compris), en demandant avant d'écraser.
-fn download_into(tab: &mut Tab, names: Vec<String>, dir: PathBuf) -> Task<Msg> {
-    let all: Vec<PendingDownload> = tab
-        .files
-        .entries
-        .iter()
-        .filter(|e| names.contains(&e.name))
-        .map(|e| PendingDownload {
-            local: dir.join(local::local_name(&e.name)),
-            remote: remote::join(&tab.files.cwd, &e.name),
+/// Éléments du dossier courant de la cible, à récupérer dans `dir` sur le PC.
+fn picked(f: &Files, names: &[String], dir: &std::path::Path) -> Vec<PendingDownload> {
+    let list: Vec<&Entry> = f.entries.iter().filter(|e| names.contains(&e.name)).collect();
+    let locals = remote::local_paths(dir, list.iter().map(|e| (e.name.as_str(), e.is_dir)));
+    list.into_iter()
+        .zip(locals)
+        .map(|(e, local)| PendingDownload {
+            local,
+            remote: remote::join(&f.cwd, &e.name),
             name: e.name.clone(),
             size: e.size,
             is_dir: e.is_dir,
         })
-        .collect();
+        .collect()
+}
+
+/// Récupère des éléments (dossiers compris), en demandant avant d'écraser.
+fn download_all(tab: &mut Tab, all: Vec<PendingDownload>) -> Task<Msg> {
     if all.is_empty() {
         tab.files.status = "Rien à récupérer".into();
         return Task::none();
@@ -132,10 +134,11 @@ pub(super) fn start_drag_out(tab: &mut Tab, names: Vec<String>) -> Task<Msg> {
             return Task::none();
         }
     };
+    let locals = remote::local_paths(&dir, picked.iter().map(|e| (e.name.as_str(), e.is_dir)));
     let items: Vec<remote::Fetch> = picked
         .iter()
-        .map(|e| {
-            let local = dir.join(local::local_name(&e.name));
+        .zip(locals)
+        .map(|(e, local)| {
             // Copie d'un glisser précédent : on repart d'un dossier vide.
             if e.is_dir {
                 let _ = std::fs::remove_dir_all(&local);
@@ -193,23 +196,17 @@ impl App {
             Msg::HoverLeft => self.hovering_file = false,
             Msg::FileDropped(path) => {
                 self.hovering_file = false;
-                return self.update(Msg::UploadPicked(vec![path]));
+                return self.update(Msg::UploadPicked(None, vec![path]));
             }
             Msg::UploadPick => {
-                return Task::perform(
-                    async {
-                        rfd::AsyncFileDialog::new()
-                            .set_title("Fichiers à envoyer sur la cible")
-                            .pick_files()
-                            .await
-                            .map(|v| v.iter().map(|h| h.path().to_path_buf()).collect())
-                            .unwrap_or_default()
-                    },
-                    Msg::UploadPicked,
-                );
+                let id = self.active_tab().map(|t| t.id);
+                return Task::perform(rfd::AsyncFileDialog::new().set_title("Fichiers à envoyer sur la cible").pick_files(), move |v| {
+                    v.map_or(Msg::Noop, |v| Msg::UploadPicked(id, v.iter().map(|h| h.path().to_path_buf()).collect()))
+                });
             }
-            Msg::UploadPicked(paths) => {
-                if let Some(t) = self.active_tab() {
+            Msg::UploadPicked(id, paths) => {
+                let i = id.map_or(self.active, |id| self.tab_index(id));
+                if let Some(t) = i.and_then(|i| self.tabs.get_mut(i)) {
                     if t.files.remote().is_none() {
                         t.files.status = "Erreur : pas connecté".into();
                         return Task::none();
@@ -230,56 +227,48 @@ impl App {
             }
             Msg::Download => {
                 if let Some(t) = self.active_tab() {
-                    match t.files.selected_entry() {
-                        Some(e) if !e.is_dir => {
-                            let name = local::local_name(&e.name);
-                            return Task::perform(
-                                async move {
-                                    rfd::AsyncFileDialog::new()
-                                        .set_title("Enregistrer sur le PC")
-                                        .set_file_name(name)
-                                        .save_file()
-                                        .await
-                                        .map(|h| h.path().to_path_buf())
-                                },
-                                Msg::DownloadTo,
-                            );
+                    // Relevé maintenant : pendant le choix, on peut changer d'onglet ou de dossier.
+                    let (id, items) = (t.id, picked(&t.files, &t.files.selected, std::path::Path::new("")));
+                    match items.as_slice() {
+                        [] => t.files.status = "Sélectionne un fichier ou un dossier".into(),
+                        [one] if !one.is_dir => {
+                            let one = one.clone();
+                            let name = one.local.display().to_string();
+                            return Task::perform(rfd::AsyncFileDialog::new().set_title("Enregistrer sur le PC").set_file_name(name).save_file(), move |h| {
+                                h.map_or(Msg::Noop, |h| Msg::DownloadTo(id, PendingDownload { local: h.path().to_path_buf(), ..one.clone() }))
+                            });
                         }
-                        _ if t.files.selected.is_empty() => t.files.status = "Sélectionne un fichier ou un dossier".into(),
                         // Dossier(s) ou plusieurs éléments : on choisit où les ranger.
                         _ => {
-                            return Task::perform(
-                                async {
-                                    rfd::AsyncFileDialog::new()
-                                        .set_title("Dossier du PC où récupérer")
-                                        .pick_folder()
-                                        .await
-                                        .map(|h| h.path().to_path_buf())
-                                },
-                                Msg::DownloadToDir,
-                            );
+                            return Task::perform(rfd::AsyncFileDialog::new().set_title("Dossier du PC où récupérer").pick_folder(), move |h| {
+                                let into = |dir: &std::path::Path| items.iter().map(|p| PendingDownload { local: dir.join(&p.local), ..p.clone() }).collect();
+                                h.map_or(Msg::Noop, |h| Msg::DownloadToDir(id, into(h.path())))
+                            });
                         }
                     }
                 }
             }
-            Msg::DownloadTo(Some(local)) => {
-                if let Some(t) = self.active_tab() {
-                    let Some(e) = t.files.selected_entry().cloned() else { return Task::none() };
-                    let remote = remote::join(&t.files.cwd, &e.name);
-                    return start_downloads(t, vec![PendingDownload { name: e.name, remote, size: e.size, local, is_dir: false }]);
+            Msg::DownloadTo(id, item) => {
+                if let Some(i) = self.tab_index(id) {
+                    return start_downloads(&mut self.tabs[i], vec![item]);
                 }
             }
-            Msg::DownloadToDir(Some(dir)) => {
-                if let Some(t) = self.active_tab() {
-                    let names = t.files.selected.clone();
-                    return download_into(t, names, dir);
+            Msg::DownloadToDir(id, items) => {
+                if let Some(i) = self.tab_index(id) {
+                    return download_all(&mut self.tabs[i], items);
                 }
             }
-            Msg::DownloadToDir(None) => {}
-            Msg::DownloadTo(None) => {}
             Msg::Transfer(id, tr) => {
                 let Some(i) = self.tab_index(id) else { return Task::none() };
                 let tab = &mut self.tabs[i];
+                // Glisser vers l'Explorateur : le bouton est relâché depuis
+                // longtemps quand on aurait répondu à la question sudo.
+                if matches!(tr, Transfer::Denied(_) | Transfer::SudoPassword) && tab.files.drag_out.take().is_some() {
+                    tab.files.transfer = None;
+                    tab.files.transfer_task = None;
+                    tab.files.status = "Erreur : lecture refusée. Passe par « Récupérer », qui propose sudo".into();
+                    return next_upload(tab);
+                }
                 match tr {
                     Transfer::Progress { done, total } => {
                         if let Some((label, p)) = tab.files.transfer.as_mut() {
@@ -294,13 +283,15 @@ impl App {
                         }
                     }
                     Transfer::Denied(d) => {
-                        tab.files.drag_out = None;
                         let p = failed_pending(tab);
                         tab.files.denied = p.map(|p| (d, p));
                     }
                     Transfer::SudoPassword => {
                         tab.sudo_pw = None;
                         tab.files.sudo_ask = failed_pending(tab);
+                        if self.active == Some(i) {
+                            return iced::widget::operation::focus(sudo_id());
+                        }
                     }
                     Transfer::Hashed(path, md5) => tab.files.hashes.push((path, md5)),
                     Transfer::Finished(res) => {
@@ -317,6 +308,7 @@ impl App {
                             Ok(m) => (true, m.clone()),
                             Err(e) => (false, e.clone()),
                         };
+                        let sudo = sudo_for(tab).enabled;
                         let f = &mut tab.files;
                         let mut items = vec![];
                         if was_upload {
@@ -338,6 +330,14 @@ impl App {
                         f.current_upload.clear();
                         f.current_download = None;
                         f.hashes.clear();
+                        // Lot interrompu : les fichiers dont le MD5 est connu sont déjà en
+                        // place (avec sudo, ils attendaient dans /tmp : rien ne l'est).
+                        let in_place = |md5: &Option<String>| ok || (md5.is_some() && !sudo);
+                        let sent = items.iter().filter(|i| in_place(&i.4)).count();
+                        let res = match res {
+                            Err(e) if sent > 0 => Err(format!("{e} · {sent} envoyé(s) sur {}", items.len())),
+                            r => r,
+                        };
                         let items: Vec<history::Item> = items
                             .into_iter()
                             .map(|(kind, remote_path, name, size, md5)| history::Item {
@@ -348,9 +348,9 @@ impl App {
                                 remote_path,
                                 name,
                                 size,
+                                ok: in_place(&md5),
+                                detail: if in_place(&md5) && !ok { "envoyé avant l'échec du lot".into() } else { detail.clone() },
                                 md5,
-                                ok,
-                                detail: detail.clone(),
                             })
                             .collect();
                         tab.files.transfer = None;
@@ -358,26 +358,26 @@ impl App {
                             Ok(m) => m,
                             Err(e) => format!("Erreur : {e}"),
                         };
-                        let next = if was_download {
+                        let refresh = if was_download {
                             let dir = tab.files.local_dir.clone();
                             list_local(tab, dir)
                         } else if was_upload && tab.files.queue.is_empty() {
                             let dir = tab.files.cwd.clone();
                             list(tab, dir)
-                        } else if was_upload {
-                            next_upload(tab)
                         } else {
                             Task::none()
                         };
+                        // Des envois ont pu être demandés pendant n'importe quel transfert.
+                        let next = next_upload(tab);
                         self.record(items);
-                        return next;
+                        return Task::batch([refresh, next]);
                     }
                 }
             }
             Msg::DownloadInto(names) => {
                 if let Some(t) = self.active_tab() {
-                    let dir = t.files.local_dir.clone();
-                    return download_into(t, names, dir);
+                    let items = picked(&t.files, &names, &t.files.local_dir);
+                    return download_all(t, items);
                 }
             }
             Msg::OverwriteAll => {
@@ -452,6 +452,9 @@ impl App {
                     Err(OpError::SudoPassword) => {
                         f.sudo_ask = Some(Pending::Sync(false));
                         self.tabs[i].sudo_pw = None;
+                        if self.active == Some(i) {
+                            return iced::widget::operation::focus(sudo_id());
+                        }
                     }
                     Err(OpError::Msg(e)) => f.status = format!("Erreur : comparaison : {e}"),
                 }
@@ -481,8 +484,10 @@ impl App {
                 let f = &mut self.tabs[i].files;
                 let Some(d) = f.drag_out.take() else { return Task::none() };
                 f.transfer = None;
+                let next = next_upload(&mut self.tabs[i]);
+                let f = &mut self.tabs[i].files;
                 match res {
-                    Ok(paths) if !d.released => return os_drag(paths),
+                    Ok(paths) if !d.released => return Task::batch([os_drag(paths), next]),
                     Ok(paths) => {
                         f.status = format!(
                             "{} fichier(s) prêt(s), mais le bouton a été relâché trop tôt. Copie dans {}",
@@ -492,6 +497,7 @@ impl App {
                     }
                     Err(e) => f.status = format!("Erreur : {e}"),
                 }
+                return next;
             }
             Msg::DragOutDone(res) => {
                 if let Some(t) = self.active_tab() {

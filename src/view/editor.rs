@@ -181,10 +181,10 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
                     .size(12.5)
                     .padding([7, 10])
                     .style(st::input),
-                button(text(if ka.busy { "Installation…" } else { "Créer et installer" }).size(12.5))
+                button(text(if ka.task.is_some() { "Installation…" } else { "Créer et installer" }).size(12.5))
                     .style(st::primary)
                     .padding([7, 12])
-                    .on_press_maybe((!ka.busy && !ka.password.is_empty() && !s.host.trim().is_empty()).then_some(Msg::KeyAssistRun)),
+                    .on_press_maybe((ka.task.is_none() && !ka.password.is_empty() && !s.host.trim().is_empty()).then_some(Msg::KeyAssistRun)),
             ]
             .spacing(8),
         ]
@@ -403,8 +403,8 @@ fn serial_fields<'a>(app: &'a App, p: &'a Settings) -> Element<'a, Msg> {
     .into()
 }
 
-fn page<'a>(form: iced::widget::Column<'a, Msg>) -> Element<'a, Msg> {
-    // Fiche longue (assistant clé, sudo…) : on la fait défiler plutôt que de l'écraser.
+/// Page centrée : défile quand la fenêtre est trop courte (petit écran, zoom).
+pub(super) fn page<'a>(form: iced::widget::Column<'a, Msg>) -> Element<'a, Msg> {
     container(
         scrollable(
             container(container(form).padding(28).max_width(620).style(st::card))

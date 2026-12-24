@@ -69,7 +69,7 @@ impl App {
                 .spacing(4)
                 .width(Length::Fill),
                 button(text(clear_label).size(12)).style(if self.history_confirm_clear { st::danger_soft } else { st::outline }).padding([6, 12]).on_press(Msg::HistoryClear),
-                button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::CloseHistory),
+                hint(button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::CloseHistory), "Fermer (Échap)"),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

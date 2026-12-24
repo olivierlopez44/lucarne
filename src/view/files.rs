@@ -10,6 +10,7 @@ pub(super) fn view_files<'a>(
     hover_pane: Option<Pane>,
     layout: &'a lucarne::session::Layout,
     window_height: f32,
+    scroll: [f32; 2],
 ) -> Element<'a, Msg> {
     let f = &tab.files;
     let show_date = layout.files_width >= 360.0;
@@ -48,14 +49,14 @@ pub(super) fn view_files<'a>(
     .spacing(4);
 
     let body: Element<Msg> = match &f.conn {
-        Conn::Ready(_) => view_browser(f, hovering, dragging_from, hover_pane, layout, show_date),
+        Conn::Ready(_) => view_browser(f, hovering, dragging_from, hover_pane, layout, show_date, scroll),
         Conn::Lost { .. } => column![
             text("La liste reviendra à la reconnexion.").size(12.5).color(st::c().muted),
-            container(file_list(Pane::Remote, &f.entries, &f.selected, f.hovered.as_deref(), (layout.remote_sort, layout.remote_desc), show_date, "")).height(Length::Fill),
+            container(file_list(Pane::Remote, &f.entries, &f.selected, f.hovered.as_deref(), (layout.remote_sort, layout.remote_desc), show_date, "", scroll)).height(Length::Fill),
         ]
         .spacing(10)
         .into(),
-        Conn::Connecting => container(text("Connexion en cours…").size(12.5).color(st::c().muted)).padding([12, 0]).into(),
+        Conn::Connecting => column![text("Connexion en cours…").size(12.5).color(st::c().muted), cancel_connect()].spacing(10).padding([12, 0]).into(),
         Conn::NeedSecret => secret_form(tab, None),
         Conn::SerialOpen | Conn::SerialFree | Conn::VncOpen => Space::new().into(),
         Conn::Failed(ConnectError::UnknownHost { host, port, fingerprint, .. }) => host_key_form(host, *port, fingerprint, false),
@@ -125,7 +126,7 @@ pub(super) fn view_files<'a>(
     column![
         top.height(if form { Length::Shrink } else { Length::Fill }),
         hsplitter(Split::Local),
-        container(view_local(f, dragging_from, hover_pane, matches!(f.conn, Conn::Ready(_)), layout, show_date))
+        container(view_local(f, dragging_from, hover_pane, matches!(f.conn, Conn::Ready(_)), layout, show_date, scroll))
             .padding(Padding { top: 10.0, left: 16.0, right: 16.0, bottom: 12.0 })
             .height(if form { Length::Fill } else { layout.local_height_in(window_height).into() }),
     ]
@@ -235,10 +236,11 @@ pub(super) fn view_local<'a>(
     connected: bool,
     layout: &'a lucarne::session::Layout,
     show_date: bool,
+    scroll: [f32; 2],
 ) -> Element<'a, Msg> {
     let path_bar = container(
         row![
-            button(icon(ic::UP).size(14)).style(st::ghost).padding(5).on_press(Msg::LocalUp),
+            hint(button(icon(ic::UP).size(14)).style(st::ghost).padding(5).on_press(Msg::LocalUp), "Dossier parent"),
             text_input("C:\\", &f.local_input)
                 .on_input(Msg::LocalInput)
                 .on_submit(Msg::LocalSubmit)
@@ -247,7 +249,7 @@ pub(super) fn view_local<'a>(
                 .padding([6, 2])
                 .style(st::input_bare),
             hint(button(icon(ic::FOLDER_OPEN).size(13)).style(st::ghost).padding(5).on_press(Msg::LocalBrowse), "Choisir un dossier…"),
-            button(icon(ic::REFRESH).size(13)).style(st::ghost).padding(5).on_press(Msg::LocalRefresh),
+            refresh(&f.local_listing, Msg::LocalRefresh),
         ]
         .spacing(2)
         .align_y(Alignment::Center),
@@ -257,7 +259,7 @@ pub(super) fn view_local<'a>(
 
     let n_sel = f.local_selected.len();
     let upload_sel = (connected && n_sel > 0)
-        .then(|| Msg::UploadPicked(f.local_selected.iter().map(|n| f.local_dir.join(n)).collect()));
+        .then(|| Msg::UploadPicked(None, f.local_selected.iter().map(|n| f.local_dir.join(n)).collect()));
     let header = row![
         icon(ic::LAPTOP).size(13).color(st::c().muted),
         st::caption("Ce PC"),
@@ -336,12 +338,12 @@ pub(super) fn view_local<'a>(
             f.local_hovered.as_deref(),
             (layout.local_sort, layout.local_desc),
             show_date,
-            "Dossier vide",
+            if f.local_listing.pending() { "Chargement…" } else { "Dossier vide" },
+            scroll,
         ))
         .padding(2)
         .style(st::drop_target(accepting && hover_pane == Some(Pane::Local))),
     )
-    .on_move(|p| Msg::ListCursor(Pane::Local, p))
     .on_enter(Msg::HoverPane(Some(Pane::Local)))
     .on_exit(Msg::HoverPane(None));
 
@@ -378,10 +380,15 @@ fn host_key_form<'a>(host: &'a str, port: u16, fingerprint: &'a str, changed: bo
                 .padding([6, 8])
                 .width(Length::Fill)
                 .style(st::field_box),
-            button(text(action).size(12.5))
-                .style(if changed { st::danger_soft } else { st::primary })
-                .padding([7, 14])
-                .on_press(msg),
+            row![
+                button(text(action).size(12.5))
+                    .style(if changed { st::danger_soft } else { st::primary })
+                    .padding([7, 14])
+                    .on_press(msg),
+                cancel_connect(),
+            ]
+            .spacing(6)
+            .wrap(),
         ]
         .spacing(10),
     )
@@ -449,6 +456,18 @@ fn secret_form<'a>(tab: &'a Tab, error: Option<&'a String>) -> Element<'a, Msg> 
     col.into()
 }
 
+pub(super) fn cancel_connect<'a>() -> Element<'a, Msg> {
+    button(text("Annuler").size(12.5)).style(st::outline).padding([7, 14]).on_press(Msg::CancelConnect).into()
+}
+
+/// Bouton « Actualiser », remplacé par « Chargement… » quand la réponse tarde.
+fn refresh<'a>(l: &crate::app::Listing, msg: Msg) -> Element<'a, Msg> {
+    if l.slow() {
+        return container(text("Chargement…").size(11).color(st::c().muted).wrapping(Wrapping::None)).padding([0, 5]).into();
+    }
+    hint(button(icon(ic::REFRESH).size(13)).style(st::ghost).padding(5).on_press(msg), "Actualiser (F5)").into()
+}
+
 fn tool<'a>(ico: char, label: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
     hint(button(icon(ico).size(15)).style(st::ghost).padding(7).on_press_maybe(msg), label).into()
 }
@@ -460,6 +479,7 @@ fn view_browser<'a>(
     hover_pane: Option<Pane>,
     layout: &'a lucarne::session::Layout,
     show_date: bool,
+    scroll: [f32; 2],
 ) -> Element<'a, Msg> {
     let show_local = layout.show_local;
     let sel = !f.selected.is_empty();
@@ -468,7 +488,7 @@ fn view_browser<'a>(
 
     let path_bar = container(
         row![
-            button(icon(ic::UP).size(14)).style(st::ghost).padding(5).on_press(Msg::Up),
+            hint(button(icon(ic::UP).size(14)).style(st::ghost).padding(5).on_press(Msg::Up), "Dossier parent"),
             text_input("/", &f.path_input)
                 .on_input(Msg::PathInput)
                 .on_submit(Msg::PathSubmit)
@@ -476,7 +496,7 @@ fn view_browser<'a>(
                 .size(12)
                 .padding([6, 2])
                 .style(st::input_bare),
-            button(icon(ic::REFRESH).size(13)).style(st::ghost).padding(5).on_press(Msg::Refresh),
+            refresh(&f.listing, Msg::Refresh),
         ]
         .spacing(2)
         .align_y(Alignment::Center),
@@ -519,8 +539,15 @@ fn view_browser<'a>(
     if let Some(n) = &f.new_dir {
         col = col.push(inline_input(ic::FOLDER_PLUS, "Nom du nouveau dossier", n, Msg::NewDirName, Msg::NewDirOk));
     }
-    if let Some(n) = &f.rename {
-        col = col.push(inline_input(ic::RENAME, "Nouveau nom", n, Msg::RenameName, Msg::RenameOk));
+    if let Some((path, n)) = &f.rename {
+        let old = path.rsplit('/').next().unwrap_or_default();
+        col = col.push(
+            column![
+                text(format!("Renommer « {old} »")).size(11).color(st::c().muted),
+                inline_input(ic::RENAME, "Nouveau nom", n, Msg::RenameName, Msg::RenameOk),
+            ]
+            .spacing(4),
+        );
     }
     if let Some(m) = &f.chmod {
         let what = match f.selected.as_slice() {
@@ -623,6 +650,7 @@ fn view_browser<'a>(
                         .size(11)
                         .color(st::c().muted),
                     text_input("Mot de passe", &f.sudo_input)
+                        .id(crate::app::sudo_id())
                         .secure(true)
                         .on_input(Msg::SudoInput)
                         .on_submit(Msg::SudoSubmit)
@@ -655,16 +683,21 @@ fn view_browser<'a>(
                         "changé sur la cible".to_string()
                     } else if e.uploading {
                         "envoi…".to_string()
+                    } else if e.unsent {
+                        "non envoyé".to_string()
                     } else if e.saves == 0 {
                         "en attente".into()
                     } else {
                         format!("{} envoi(s)", e.saves)
                     })
                     .size(11)
-                    .color(st::c().faint),
+                    .color(if e.unsent { st::c().star } else { st::c().faint }),
                     hint(
-                        button(icon(ic::STOP).size(12)).style(st::ghost).padding(4).on_press(Msg::EditStop(e.local.clone())),
-                        "Arrêter de suivre",
+                        button(icon(ic::STOP).size(12))
+                            .style(if e.abandon { st::danger_soft } else { st::ghost })
+                            .padding(4)
+                            .on_press(Msg::EditStop(e.local.clone())),
+                        if e.abandon { "Abandonner la modification non envoyée" } else { "Arrêter de suivre" },
                     ),
                 ]
                 .spacing(8)
@@ -700,18 +733,36 @@ fn view_browser<'a>(
                 f.hovered.as_deref(),
                 (layout.remote_sort, layout.remote_desc),
                 show_date,
-                "Dossier vide — glisse des fichiers ici",
+                if f.listing.pending() { "Chargement…" } else { "Dossier vide — glisse des fichiers ici" },
+                scroll,
             ))
             .padding(2)
             .style(st::drop_target(accepting && hover_pane == Some(Pane::Remote))),
         )
-        .on_move(|p| Msg::ListCursor(Pane::Remote, p))
         .on_enter(Msg::HoverPane(Some(Pane::Remote)))
         .on_exit(Msg::HoverPane(None))
         .into()
     };
 
     col.push(list).into()
+}
+
+/// Hauteur d'une ligne de fichier, et pas d'une ligne à la suivante.
+const ROW: f32 = 27.0;
+const PITCH: f32 = ROW + 1.0;
+
+/// Découpe `n` lignes en blocs ; pour chacun : faut-il le construire ? Un
+/// dossier de 5000 fichiers se redessine alors aussi vite qu'un petit. Les
+/// blocs ont une place fixe : une ligne garde son survol quand on défile.
+fn blocks(n: usize, scroll: f32, height: f32) -> impl Iterator<Item = (std::ops::Range<usize>, bool)> {
+    const BLOCK: usize = 16;
+    // La liste a pu raccourcir depuis le dernier défilement connu.
+    let from = scroll.min(n as f32 * PITCH - height).max(0.0);
+    let margin = BLOCK as f32 * PITCH;
+    (0..n).step_by(BLOCK).map(move |a| {
+        let b = (a + BLOCK).min(n);
+        (a..b, b as f32 * PITCH + margin > from && a as f32 * PITCH < from + height + margin)
+    })
 }
 
 /// Liste de fichiers avec en-tête triable, et menu clic droit éventuel.
@@ -724,6 +775,7 @@ fn file_list<'a>(
     sort: (SortKey, bool),
     show_date: bool,
     empty: &'a str,
+    scroll: [f32; 2],
 ) -> Element<'a, Msg> {
     let head = |label: &'static str, key: SortKey, width: Length| {
         let active = sort.0 == key;
@@ -749,14 +801,24 @@ fn file_list<'a>(
     let body = iced::widget::responsive(move |size| {
         let fixed = 16.0 + 14.0 + 10.0 + 10.0 + SIZE_COL + if show_date { 10.0 + DATE_COL } else { 0.0 } + 4.0;
         let name_max = (size.width - fixed).max(40.0);
-        let mut rows = column![].spacing(1);
-        for e in entries {
-            rows = rows.push(entry_row(pane, e, selected.contains(&e.name), hovered == Some(e.name.as_str()), show_date, name_max));
+        let mut rows = column![].spacing(PITCH - ROW);
+        for (r, shown) in blocks(entries.len(), scroll[pane as usize], size.height) {
+            rows = rows.push(if shown {
+                let line = |e: &'a Entry| entry_row(pane, e, selected.contains(&e.name), hovered == Some(e.name.as_str()), show_date, name_max);
+                Element::from(column(entries[r].iter().map(line)).spacing(PITCH - ROW))
+            } else {
+                Space::new().height(r.len() as f32 * PITCH - (PITCH - ROW)).into()
+            });
         }
         if entries.is_empty() {
             rows = rows.push(container(text(empty).size(12).color(st::c().faint)).padding([16, 8]));
         }
-        scrollable(rows).direction(thin_scroll()).height(Length::Fill).into()
+        scrollable(rows)
+            .id(crate::app::list_id(pane))
+            .on_scroll(move |v| Msg::ListScroll(pane, v.absolute_offset().y))
+            .direction(thin_scroll())
+            .height(Length::Fill)
+            .into()
     });
     column![container(header).padding(Padding { left: 26.0, right: 6.0, top: 0.0, bottom: 2.0 }), body].into()
 }
@@ -823,7 +885,7 @@ pub(super) fn local_menu(f: &Files, connected: bool) -> Element<'_, Msg> {
     };
     let paths: Vec<std::path::PathBuf> = f.local_selected.iter().map(|x| f.local_dir.join(x)).collect();
     let label = if n > 1 { format!("Envoyer {n} éléments vers la cible") } else { "Envoyer vers la cible".into() };
-    let mut col = column![menu_item(ic::UPLOAD, label, "", (connected && n > 0).then(|| Msg::UploadPicked(paths)))].spacing(2);
+    let mut col = column![menu_item(ic::UPLOAD, label, "", (connected && n > 0).then(|| Msg::UploadPicked(None, paths)))].spacing(2);
     if let Some(name) = one {
         col = col
             .push(menu_sep())
@@ -872,7 +934,7 @@ fn entry_row<'a>(pane: Pane, e: &'a Entry, selected: bool, hovered: bool, show_d
         Pane::Remote => (Msg::Open(e.name.clone()), Msg::HoverFile(Some(e.name.clone())), Msg::HoverFile(None)),
         Pane::Local => (Msg::LocalOpen(e.name.clone()), Msg::LocalHover(Some(e.name.clone())), Msg::LocalHover(None)),
     };
-    mouse_area(container(line).padding([5, 8]).width(Length::Fill).clip(true).style(st::file_row(selected, hovered)))
+    mouse_area(container(line).padding([0, 8]).width(Length::Fill).center_y(ROW).clip(true).style(st::file_row(selected, hovered)))
         .on_press(Msg::RowPress(pane, e.name.clone()))
         .on_right_press(Msg::FileMenuOpen(pane, e.name.clone()))
         .on_double_click(open)
@@ -891,9 +953,9 @@ fn inline_input<'a>(
     container(
         row![
             icon(ico).size(14).color(st::c().muted),
-            text_input(placeholder, value).on_input(on_input).on_submit(on_ok.clone()).size(13).padding([6, 0]).style(st::input_bare),
+            text_input(placeholder, value).id(crate::app::inline_id()).on_input(on_input).on_submit(on_ok.clone()).size(13).padding([6, 0]).style(st::input_bare),
             button(text("OK").size(12)).style(st::primary).padding([4, 10]).on_press(on_ok),
-            button(icon(ic::X).size(12)).style(st::ghost).padding(5).on_press(Msg::CancelInline),
+            hint(button(icon(ic::X).size(12)).style(st::ghost).padding(5).on_press(Msg::CancelInline), "Annuler (Échap)"),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -928,4 +990,26 @@ fn edit_conflict(local: &std::path::Path) -> Element<'static, Msg> {
     )
     .padding(Padding { left: 20.0, ..Padding::ZERO })
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gros_dossier_seules_les_lignes_visibles_sont_construites() {
+        let built = |n, scroll, h| -> Vec<usize> { blocks(n, scroll, h).filter(|(_, shown)| *shown).flat_map(|(r, _)| r).collect() };
+        // Toutes les lignes sont comptées une fois, construites ou non.
+        assert!(blocks(5000, 0.0, 600.0).flat_map(|(r, _)| r).eq(0..5000));
+        for scroll in [0.0, 1.0, 70_000.0, 5000.0 * PITCH - 600.0] {
+            let b = built(5000, scroll, 600.0);
+            assert!(b.len() < 80, "{} lignes construites", b.len());
+            let (first, last) = ((scroll / PITCH) as usize, (((scroll + 600.0) / PITCH) as usize).min(4999));
+            assert!((first..=last).all(|i| b.contains(&i)), "lignes visibles absentes à {scroll}");
+        }
+        // Liste raccourcie alors qu'on était en bas : la fin reste visible.
+        assert!(built(100, 70_000.0, 600.0).contains(&99));
+        assert_eq!(built(5, 70_000.0, 600.0), [0, 1, 2, 3, 4]);
+        assert!(built(0, 0.0, 600.0).is_empty());
+    }
 }

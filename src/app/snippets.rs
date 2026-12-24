@@ -78,6 +78,7 @@ impl App {
                 let pick = edit.and_then(|id| self.store.snippets.iter().find(|x| x.id == id)).or(self.store.snippets.first()).cloned();
                 self.snippet_form = pick.map(SnippetForm::new);
             }
+            Msg::CloseSnippets => self.close_screens(),
             Msg::NewSnippet => {
                 // Pour toutes les sessions par défaut ; modifiable dans la fiche.
                 let scope = lucarne::snippets::Scope::Toutes;
@@ -147,14 +148,14 @@ impl App {
                 let Some(sn) = self.store.snippets.iter().find(|x| x.id == id) else { return Task::none() };
                 if sn.needs_confirm() {
                     self.snippet_confirm = Some((id, 0));
-                    return Task::none();
+                    return self.unfocus();
                 }
                 return self.send_snippet(id, 0);
             }
             Msg::SnippetConfirm(ok) => {
                 if let Some((id, erase)) = self.snippet_confirm.take() {
                     if ok {
-                        return self.send_snippet(id, erase);
+                        return Task::batch([self.send_snippet(id, erase), self.focus_terminal()]);
                     }
                     // Annulé : on efface l'abréviation tapée pour ne rien laisser sur la ligne.
                     if erase > 0
@@ -162,6 +163,7 @@ impl App {
                             t.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Write(vec![0x7f; erase])));
                         }
                 }
+                return self.focus_terminal();
             }
             other => unreachable!("message routé ailleurs : {other:?}"),
         }

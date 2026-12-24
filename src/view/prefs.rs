@@ -1,5 +1,6 @@
 //! Préférences et écran « À propos ».
 
+use super::editor::page;
 use super::*;
 use iced::widget::{Space, button, column, container, row, text, text_input};
 
@@ -108,12 +109,7 @@ pub(super) fn view_prefs(app: &App) -> Element<'_, Msg> {
     ]
     .spacing(18);
 
-    container(container(form).padding(28).max_width(620).style(st::card))
-        .center_x(Length::Fill)
-        .padding(Padding { top: 40.0, ..Padding::ZERO })
-        .height(Length::Fill)
-        .style(st::bg(st::c().bg))
-        .into()
+    page(form)
 }
 
 fn pref_row<'a>(label: &'static str, ctrl: Element<'a, Msg>) -> Element<'a, Msg> {
@@ -139,6 +135,7 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         ("Ctrl+Maj+L", "Terminal local (shell du PC)"),
         ("Ctrl+W  /  Ctrl+Maj+W", "Fermer l'onglet"),
         ("Ctrl+Tab  /  Ctrl+Maj+Tab", "Onglet suivant / précédent"),
+        ("Ctrl+Maj+C  /  Ctrl+Maj+V", "Copier / coller dans le terminal"),
         ("Ctrl+Maj+F", "Rechercher dans le terminal"),
         ("Ctrl+F", "Rechercher une session"),
         ("F2", "Renommer (cible)"),
@@ -149,7 +146,7 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         ("Ctrl + / Ctrl − / Ctrl 0", "Taille de l'interface"),
         ("Échap", "Fermer un menu, une boîte ou une fiche"),
         ("Tab / Maj+Tab", "Champ suivant / précédent"),
-        ("Les vôtres", "Commandes favorites : ⚡ en bas à gauche"),
+        ("Les tiennes", "Commandes favorites : ⚡ en bas à gauche"),
     ];
     let mut list = column![].spacing(6);
     for (k, v) in keys {
@@ -166,7 +163,7 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
             ]
             .spacing(2)
             .width(Length::Fill),
-            button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::CloseAbout),
+            hint(button(icon(ic::X).size(14)).style(st::ghost).padding(7).on_press(Msg::CloseAbout), "Fermer (Échap)"),
         ]
         .spacing(14)
         .align_y(Alignment::Center),
@@ -185,10 +182,5 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         .spacing(8),
     ]
     .spacing(14);
-    container(container(card).padding(28).max_width(640).style(st::card))
-        .center_x(Length::Fill)
-        .padding(Padding { top: 40.0, ..Padding::ZERO })
-        .height(Length::Fill)
-        .style(st::bg(st::c().bg))
-        .into()
+    page(card)
 }

@@ -2,7 +2,7 @@
 //! fichiers, on évite trois allers-retours par fichier. Toujours facultatif :
 //! ce que `tar` n'a pas su faire passe ensuite par `cat` (voir `transfer`).
 
-use super::transfer::{LocalFile, Meter, sudo_exec};
+use super::transfer::{FOLLOW_LINK, LocalFile, Meter, sudo_exec};
 use super::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -35,8 +35,10 @@ fi
 if [ -e "./$n" ] || [ -L "./$n" ]; then
   (cd "$s" && find . -type d) | while IFS= read -r f; do mkdir -p "./$n/$f" || exit 1; done || exit 1
   (cd "$s" && find . -type f) | while IFS= read -r f; do
-    [ -e "./$n/$f" ] && chmod "$(stat -c %a "./$n/$f")" "$s/$f" 2>/dev/null
-    mv -f "$s/$f" "./$n/$f" || exit 1
+    d="./$n/$f"
+    {FOLLOW_LINK}
+    [ -e "$d" ] && chmod "$(stat -c %a "$d")" "$s/$f" 2>/dev/null
+    mv -f "$s/$f" "$d" || exit 1
   done || exit 1
 else
   mv "$s" "./$n" || exit 1
@@ -200,7 +202,7 @@ async fn send_tree_inner(
     let mut ch = remote.exec(&format!("sh -c {}", quote(&script))).await?;
     let mut stdout = vec![];
     while !stdout.starts_with(b"ok\n") {
-        match ch.wait().await {
+        match ch.next().await? {
             Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
             Some(ChannelMsg::ExitStatus { .. }) | None => return Err("tar indisponible".into()),
             _ => {}
@@ -214,26 +216,22 @@ async fn send_tree_inner(
         tokio::task::spawn_blocking(move || write_tar(std::io::BufWriter::with_capacity(CHUNK, PipeWriter(tx)), &name, &dirs, &files, &seen))
     };
     while let Some(chunk) = rx.recv().await {
-        ch.data(&chunk[..]).await.map_err(|e| e.to_string())?;
+        // Arrêt avant la fin (disque plein…) : l'appelant reprend fichier par fichier.
+        if !ch.send(&chunk).await? {
+            return Err("extraction interrompue".into());
+        }
         let n = seen.swap(0, Ordering::Relaxed);
         *sent += n;
         meter.add(n).await;
     }
     let sums = job.await.map_err(|e| e.to_string())??;
-    ch.eof().await.map_err(|e| e.to_string())?;
+    ch.eof().await?;
 
-    let (mut code, mut stderr) = (None, String::new());
-    while let Some(msg) = ch.wait().await {
-        match msg {
-            ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
-            ChannelMsg::ExtendedData { data, .. } => stderr.push_str(&String::from_utf8_lossy(&data)),
-            ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
-            _ => {}
-        }
+    let done = ch.output().await?;
+    if done.code != Some(0) {
+        return Err(done.stderr);
     }
-    if code != Some(0) {
-        return Err(stderr);
-    }
+    stdout.extend(done.stdout);
     check_sums(&sums, &String::from_utf8_lossy(&stdout[3..]))
 }
 
@@ -248,7 +246,7 @@ pub(super) async fn fetch_tree(remote: &Remote, dir: &str, want: HashMap<String,
         tokio::task::spawn_blocking(move || read_tar(PipeReader { rx, buf: Default::default() }, want, &seen))
     };
     let mut got = 0;
-    while let Some(msg) = ch.wait().await {
+    while let Some(msg) = ch.next().await? {
         if let ChannelMsg::Data { data } = msg {
             if tx.send(data.to_vec()).await.is_err() {
                 break; // lecture finie (ou fichier du PC impossible à écrire)
@@ -371,10 +369,15 @@ mod tests {
             std::fs::write(&f, "vieux").unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o750)).unwrap();
             std::fs::write(dest.join("projet/autre"), "gardé").unwrap();
+            // Un fichier du dossier est un lien : c'est sa cible qui est remplacée.
+            std::fs::remove_file(dest.join("projet/zéro")).unwrap();
+            std::fs::write(dest.join("vrai"), "vieux").unwrap();
+            std::os::unix::fs::symlink("../vrai", dest.join("projet/zéro")).unwrap();
             let (code, _, err) = run(&script(3), &tar);
             assert_eq!(code, 0, "[{name}] {err}");
             assert_eq!(std::fs::read_to_string(&f).unwrap(), "bonjour");
             assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o750);
+            assert!(std::fs::symlink_metadata(dest.join("projet/zéro")).unwrap().is_symlink() && std::fs::read(dest.join("vrai")).unwrap().is_empty(), "[{name}] lien suivi");
             assert!(dest.join("projet/autre").exists() && hidden() == 0, "[{name}]");
             // Pas assez de place : refusé avant l'envoi.
             let (code, out, _) = run(&unpack_script(&dest.display().to_string(), "projet", 3, u64::MAX / 4096), &[]);

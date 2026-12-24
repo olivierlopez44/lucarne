@@ -257,8 +257,8 @@ fn term_menu<'a>(has_selection: bool) -> Element<'a, Msg> {
     };
     container(
         column![
-            item(ic::COPY, "Copier", "", has_selection.then_some(Msg::TermCopy)),
-            item(ic::PASTE, "Coller", "", Some(Msg::TermPaste)),
+            item(ic::COPY, "Copier", "Ctrl+Maj+C", has_selection.then_some(Msg::TermCopy)),
+            item(ic::PASTE, "Coller", "Ctrl+Maj+V", Some(Msg::TermPaste)),
             container(Space::new()).height(1).width(Length::Fill).style(st::hairline),
             item(ic::ERASER, "Tout effacer", "écran + historique", Some(Msg::TermClear)),
         ]

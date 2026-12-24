@@ -121,6 +121,8 @@ pub(crate) enum Msg {
     RelaySecret(String),
     ConnectFiles,
     Connected(u64, Result<Arc<Remote>, ConnectError>),
+    /// Renoncer à la connexion en cours, ou à une clé d'hôte.
+    CancelConnect,
     TrustHost,
     ReplaceHostKey,
     /// État d'un tunnel : onglet, rang dans la session.
@@ -133,7 +135,8 @@ pub(crate) enum Msg {
     ReconnectNow,
     StopReconnect,
     // Navigation
-    Listed(u64, Result<(String, Vec<Entry>), String>),
+    /// Onglet, numéro de la demande, réponse.
+    Listed(u64, u64, Result<(String, Vec<Entry>), String>),
     HoverFile(Option<String>),
     Open(String),
     Up,
@@ -145,11 +148,14 @@ pub(crate) enum Msg {
     HoverLeft,
     FileDropped(PathBuf),
     UploadPick,
-    UploadPicked(Vec<PathBuf>),
+    /// Éléments du PC à envoyer sur la cible d'un onglet (aucun : l'onglet affiché).
+    UploadPicked(Option<u64>, Vec<PathBuf>),
     Download,
-    DownloadTo(Option<PathBuf>),
-    /// Récupérer la sélection (dossiers compris) dans un dossier choisi du PC.
-    DownloadToDir(Option<PathBuf>),
+    /// Fichier à récupérer, à l'endroit choisi sur le PC. L'onglet et les
+    /// éléments sont ceux du moment où la fenêtre de choix s'est ouverte.
+    DownloadTo(u64, PendingDownload),
+    /// Idem pour plusieurs éléments (dossiers compris), dans un dossier choisi.
+    DownloadToDir(u64, Vec<PendingDownload>),
     Transfer(u64, Transfer),
     RowPress(Pane, String),
     PressMove(Point),
@@ -160,6 +166,7 @@ pub(crate) enum Msg {
     SnippetEdit(SnippetEd),
     RunSnippet(u64),
     SnippetConfirm(bool),
+    CloseSnippets,
     /// Relevé périodique des performances (onglet actif).
     MonTick,
     MonSample(u64, Result<String, String>),
@@ -173,15 +180,13 @@ pub(crate) enum Msg {
     DuplicateSession(u64),
     /// Barre de défilement du terminal : n lignes au-dessus du bas.
     TermScrollTo(usize),
-    /// Position de la souris dans la fenêtre (pour placer les menus).
-    Cursor(Point),
     MouseUp,
     CursorLeft,
     HoverPane(Option<Pane>),
     WindowResized(Size),
     // Panneau PC
     ToggleLocal,
-    LocalListed(u64, Result<(PathBuf, Vec<Entry>), String>),
+    LocalListed(u64, u64, Result<(PathBuf, Vec<Entry>), String>),
     LocalOpen(String),
     LocalHover(Option<String>),
     LocalUp,
@@ -189,7 +194,7 @@ pub(crate) enum Msg {
     LocalInput(String),
     LocalSubmit,
     LocalBrowse,
-    LocalBrowsed(Option<PathBuf>),
+    LocalBrowsed(u64, PathBuf),
     DownloadInto(Vec<String>),
     OverwriteAll,
     OverwriteSkip,
@@ -230,11 +235,11 @@ pub(crate) enum Msg {
     CloseAbout,
     OpenConfigDir,
     // Raccourcis, notifications
-    Shortcut(Shortcut),
     ToastClose(u64),
     ToastTick,
     // Menu clic droit sur les fichiers
-    ListCursor(Pane, Point),
+    /// Défilement d'une liste (pixels depuis le haut).
+    ListScroll(Pane, f32),
     FileMenuOpen(Pane, String),
     CopyPath(String),
     LocalOpenSystem(String),

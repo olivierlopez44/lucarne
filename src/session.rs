@@ -307,6 +307,54 @@ pub struct Store {
     /// Fichier existant mais ni lu ni mis de côté : on refuse de l'écraser.
     #[serde(skip)]
     pub locked: bool,
+    /// Texte du fichier à la dernière lecture ou écriture : s'il n'est plus le
+    /// même, une autre fenêtre de Lucarne l'a modifié. `None` : état créé sans
+    /// lire de fichier, enregistré tel quel.
+    #[serde(skip)]
+    seen: Option<String>,
+}
+
+/// Identifiant jamais donné : comme l'heure avance, ce n'est ni celui d'une
+/// session supprimée (un onglet, une commande ou un relais peut encore le
+/// porter), ni celui qu'une autre fenêtre vient de donner.
+fn fresh_id(used: impl Iterator<Item = u64>) -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    now.max(used.max().unwrap_or(0) + 1)
+}
+
+/// Listes de `Store` dont chaque élément porte un `id`.
+const LISTS: [&str; 2] = ["sessions", "snippets"];
+
+/// `Store` en TOML, avec les listes rangées par identifiant (pour `merge`).
+fn keyed(store: &Store) -> Result<toml::Table, String> {
+    let mut t = toml::Table::try_from(store).map_err(|e| e.to_string())?;
+    for list in LISTS {
+        let Some(toml::Value::Array(items)) = t.remove(list) else { continue };
+        let mut by_id = toml::Table::new();
+        for x in items {
+            let mut k = format!("{:020}", x.get("id").and_then(|i| i.as_integer()).unwrap_or(0));
+            // Doublon écrit à la main dans le fichier : on garde les deux.
+            while by_id.contains_key(&k) {
+                k.push('+');
+            }
+            by_id.insert(k, x);
+        }
+        t.insert(list.into(), toml::Value::Table(by_id));
+    }
+    Ok(t)
+}
+
+/// Réunit deux versions parties de la même (`base`) : ce qui a changé ici
+/// (`mine`) l'emporte, champ par champ, le reste vient de `theirs`.
+fn merge(base: Option<&toml::Value>, mine: Option<&toml::Value>, theirs: Option<&toml::Value>) -> Option<toml::Value> {
+    if mine == base {
+        return theirs.cloned();
+    }
+    let (Some(toml::Value::Table(m)), Some(toml::Value::Table(t))) = (mine, theirs) else { return mine.cloned() };
+    let b = base.and_then(|b| b.as_table());
+    let keys: std::collections::BTreeSet<&String> = m.keys().chain(t.keys()).collect();
+    let merged = keys.into_iter().filter_map(|k| Some((k.clone(), merge(b.and_then(|b| b.get(k)), m.get(k), t.get(k))?)));
+    Some(toml::Value::Table(merged.collect()))
 }
 
 /// Copie la config de l'ancien nom (TermCible) si la nouvelle n'existe pas
@@ -328,7 +376,7 @@ pub fn migrate_from(old_dir: &std::path::Path, new_dir: &std::path::Path) -> std
 
 impl Store {
     pub fn next_snippet_id(&self) -> u64 {
-        self.snippets.iter().map(|s| s.id).max().unwrap_or(0) + 1
+        fresh_id(self.snippets.iter().map(|s| s.id))
     }
 
     /// Fichier des sessions. `LUCARNE_CONFIG_DIR` permet de le déplacer
@@ -357,16 +405,19 @@ impl Store {
     fn load_from(path: &std::path::Path) -> (Self, Option<String>) {
         let err = match std::fs::read_to_string(path) {
             Ok(s) => match toml::from_str(&s) {
-                Ok(store) => return (store, None),
+                Ok(store) => return (Self { seen: Some(s), ..store }, None),
                 Err(e) => e.message().to_string(),
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self { seen: Some(String::new()), ..Default::default() }, None),
             Err(e) => e.to_string(),
         };
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let aside = path.with_file_name(format!("sessions.illisible-{t}.toml"));
         match std::fs::rename(path, &aside) {
-            Ok(()) => (Self::default(), Some(format!("Erreur : fichier des sessions illisible ({err}). Il est gardé ici : {}", aside.display()))),
+            Ok(()) => (
+                Self { seen: Some(String::new()), ..Default::default() },
+                Some(format!("Erreur : fichier des sessions illisible ({err}). Il est gardé ici : {}", aside.display())),
+            ),
             Err(_) => (
                 Self { locked: true, ..Default::default() },
                 Some(format!("Erreur : fichier des sessions illisible ({err}). Rien ne sera enregistré pour ne pas l'écraser : {}", path.display())),
@@ -374,20 +425,51 @@ impl Store {
         }
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    /// Enregistre, en reprenant d'abord ce qu'une autre fenêtre aurait changé.
+    pub fn save(&mut self) -> Result<(), String> {
+        self.save_to(&Self::path().ok_or("dossier de configuration introuvable")?)
+    }
+
+    fn save_to(&mut self, path: &std::path::Path) -> Result<(), String> {
         if self.locked {
             return Err("le fichier des sessions n'a pas pu être lu au démarrage".into());
         }
-        let path = Self::path().ok_or("dossier de configuration introuvable")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
+        // shortcut: pas de verrou entre la relecture et l'écriture (quelques ms), verrouiller le fichier si deux fenêtres écrivent sans arrêt.
+        if let Some(seen) = &self.seen {
+            match std::fs::read_to_string(path) {
+                Ok(now) if now != *seen => *self = self.merged(seen, &now).map_err(|e| format!("le fichier a été modifié ailleurs et n'est plus lisible : {e}"))?,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
         let s = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        crate::local::write_atomic(&path, s.as_bytes()).map_err(|e| e.to_string())
+        crate::local::write_atomic(path, s.as_bytes()).map_err(|e| e.to_string())?;
+        if self.seen.is_some() {
+            self.seen = Some(s);
+        }
+        Ok(())
+    }
+
+    /// Cet état, plus ce que le fichier (`now`) a changé depuis `seen`.
+    fn merged(&self, seen: &str, now: &str) -> Result<Self, String> {
+        // Relu par `Store` : un champ absent d'un ancien fichier y prend sa valeur par défaut.
+        let read = |text: &str| toml::from_str::<Store>(text).map_err(|e| e.message().to_string()).and_then(|s| keyed(&s)).map(toml::Value::Table);
+        let mut all = merge(Some(&read(seen)?), Some(&toml::Value::Table(keyed(self)?)), Some(&read(now)?)).unwrap_or(toml::Value::Table(Default::default()));
+        for list in LISTS {
+            if let Some(toml::Value::Table(by_id)) = all.get(list).cloned() {
+                all[list] = toml::Value::Array(by_id.into_iter().map(|(_, x)| x).collect());
+            }
+        }
+        let store: Store = all.try_into().map_err(|e: toml::de::Error| e.message().to_string())?;
+        Ok(Self { seen: Some(now.into()), ..store })
     }
 
     pub fn next_id(&self) -> u64 {
-        self.sessions.iter().map(|s| s.id).max().unwrap_or(0) + 1
+        fresh_id(self.sessions.iter().map(|s| s.id))
     }
 
     /// Session relais de `s`. Un relais manquant est une erreur : on ne se
@@ -474,8 +556,53 @@ mod tests {
         };
         let order: Vec<&str> = st.sorted().iter().map(|x| x.name.as_str()).collect();
         assert_eq!(order, ["Alpha fav", "Beta", "alpha", "zeta"]);
-        assert_eq!(st.next_id(), 5);
-        assert_eq!(Store::default().next_id(), 1);
+    }
+
+    #[test]
+    fn identifiant_jamais_reutilise() {
+        let mut st = Store { sessions: vec![s(1, "a", false, ""), s(u64::MAX / 4, "b", false, "")], ..Default::default() };
+        assert_eq!(st.next_id(), u64::MAX / 4 + 1, "toujours plus grand que les autres");
+        st.sessions.pop();
+        let id = st.next_id();
+        st.sessions.push(s(id, "supprimée", false, ""));
+        st.sessions.pop();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert!(st.next_id() > id, "pas celui de la session supprimée");
+    }
+
+    #[test]
+    fn deux_fenetres_ne_s_ecrasent_pas() {
+        let f = std::env::temp_dir().join(format!("lucarne-2f-{}", std::process::id())).join("sessions.toml");
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+        let mut first = Store::load_from(&f).0;
+        first.sessions = vec![s(1, "commune", false, ""), s(2, "à supprimer", false, "")];
+        first.save_to(&f).unwrap();
+
+        let (mut a, mut b) = (Store::load_from(&f).0, Store::load_from(&f).0);
+        a.sessions.push(s(3, "de A", false, ""));
+        a.sessions[0].host = "10.0.0.9".into();
+        a.prefs.light = true;
+        a.save_to(&f).unwrap();
+        // B ne sait rien de A : elle change un autre champ de la même session,
+        // en supprime une, en ajoute une.
+        b.sessions.retain(|x| x.id != 2);
+        b.sessions[0].last_dir = "/var/log".into();
+        b.sessions.push(s(4, "de B", false, ""));
+        b.layout.compact = true;
+        b.save_to(&f).unwrap();
+
+        let r = Store::load_from(&f).0;
+        assert_eq!(r.sessions.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["commune", "de A", "de B"]);
+        assert_eq!((r.sessions[0].host.as_str(), r.sessions[0].last_dir.as_str()), ("10.0.0.9", "/var/log"));
+        assert!(r.prefs.light && r.layout.compact);
+        assert_eq!(b.sessions.len(), 3, "B affiche aussi la session de A");
+        // Supprimée dans B, jamais touchée dans A : elle ne revient pas.
+        a.save_to(&f).unwrap();
+        assert!(a.sessions.iter().all(|x| x.id != 2) && Store::load_from(&f).0.sessions.len() == 3);
+        // Fichier abîmé à la main entre-temps : il n'est pas écrasé.
+        std::fs::write(&f, "[[sessions]]\nid = ").unwrap();
+        assert!(a.save_to(&f).is_err() && std::fs::read_to_string(&f).unwrap().ends_with("id = "));
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
     }
 
     #[test]

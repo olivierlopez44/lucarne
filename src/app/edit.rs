@@ -4,7 +4,7 @@ use super::*;
 
 /// Copies modifiées sur le PC mais pas (encore) arrivées sur la cible.
 pub(super) fn unsent_edits(tab: &Tab) -> Vec<PathBuf> {
-    let pending = |e: &&RemoteEdit| e.uploading || e.conflict.is_some() || file_stamp(&e.local) != e.stamp;
+    let pending = |e: &&RemoteEdit| e.unsent || e.uploading || e.conflict.is_some() || file_stamp(&e.local) != e.stamp;
     tab.files.edits.iter().filter(pending).map(|e| e.local.clone()).collect()
 }
 
@@ -67,6 +67,7 @@ pub(super) fn poll_edits(tab: &mut Tab) -> Vec<Task<Msg>> {
             continue;
         }
         ed.stamp = now;
+        (ed.unsent, ed.abandon) = (true, false);
         ed.uploading = true;
         let (r, sudo, path, local) = (r.clone(), sudo.clone(), ed.remote_path.clone(), ed.local.clone());
         tasks.push(Task::perform(async move { r.md5(&path, &sudo).await }, move |m| Msg::EditChecked(id, local.clone(), m)));
@@ -76,8 +77,13 @@ pub(super) fn poll_edits(tab: &mut Tab) -> Vec<Task<Msg>> {
 
 /// Renvoie la copie du PC sur la cible.
 fn send_edit(tab: &mut Tab, local: &std::path::Path) -> Task<Msg> {
-    let Some(r) = tab.files.remote() else { return Task::none() };
+    let remote = tab.files.remote();
     let Some(ed) = tab.files.edits.iter_mut().find(|e| e.local == local) else { return Task::none() };
+    let Some(r) = remote else {
+        // Coupure pendant la vérification : `poll_edits` reprendra à la reconnexion.
+        (ed.uploading, ed.stamp) = (false, None);
+        return Task::none();
+    };
     ed.uploading = true;
     ed.conflict = None;
     let (id, local) = (tab.id, ed.local.clone());
@@ -147,13 +153,15 @@ impl App {
                 f.current_download = None;
                 if let Err(e) = res {
                     f.status = format!("Erreur : {e}");
-                    return Task::none();
+                    return next_upload(&mut self.tabs[i]);
                 }
                 let (stamp, base_md5) = (file_stamp(&local), remote::md5_file(&local).ok());
                 f.edits.push(RemoteEdit {
                     remote_path,
                     local: local.clone(),
                     stamp,
+                    unsent: false,
+                    abandon: false,
                     uploading: false,
                     saves: 0,
                     base_md5,
@@ -161,7 +169,7 @@ impl App {
                     conflict: None,
                 });
                 f.status = "Ouvert dans l'éditeur : chaque enregistrement est renvoyé sur la cible".into();
-                return Task::perform(open_in_editor(local, editor), Msg::EditOpened);
+                return Task::batch([Task::perform(open_in_editor(local, editor), Msg::EditOpened), next_upload(&mut self.tabs[i])]);
             }
             Msg::EditOpened(res) => {
                 if let Err(e) = res {
@@ -178,6 +186,7 @@ impl App {
                         ed.uploading = false;
                         let md5 = ed.sent_md5.take();
                         if res.is_ok() {
+                            ed.unsent = false;
                             ed.saves += 1;
                             // La cible a maintenant notre version.
                             ed.base_md5 = md5.clone().or_else(|| remote::md5_file(&local).ok());
@@ -198,7 +207,7 @@ impl App {
                         tab.files.status = match res {
                             Ok(m) if m.contains('✓') => format!("{name} enregistré sur la cible · MD5 vérifié ✓"),
                             Ok(_) => format!("{name} enregistré sur la cible"),
-                            Err(e) => format!("Erreur : {name} non enregistré : {e}"),
+                            Err(e) => format!("Erreur : {name} non enregistré sur la cible : {e}. Ta copie est gardée : enregistre-la de nouveau pour réessayer"),
                         };
                         let dir = tab.files.cwd.clone();
                         let task = list(tab, dir);
@@ -213,6 +222,9 @@ impl App {
                         ed.uploading = false;
                         tab.sudo_pw = None;
                         tab.files.sudo_ask = Some(Pending::Edit(local));
+                        if self.active == Some(i) {
+                            return iced::widget::operation::focus(sudo_id());
+                        }
                     }
                     Transfer::Progress { .. } => {}
                 }
@@ -276,6 +288,12 @@ impl App {
             }
             Msg::EditStop(local) => {
                 if let Some(t) = self.active_tab() {
+                    let unsent = unsent_edits(t).contains(&local);
+                    if let Some(ed) = t.files.edits.iter_mut().find(|e| e.local == local && unsent && !e.abandon) {
+                        ed.abandon = true;
+                        t.files.status = "Ta dernière modification n'est pas sur la cible : clique encore pour l'abandonner".into();
+                        return Task::none();
+                    }
                     t.files.edits.retain(|e| e.local != local);
                     let _ = std::fs::remove_file(&local);
                     let _ = std::fs::remove_file(theirs_path(&local));

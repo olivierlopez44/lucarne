@@ -209,7 +209,8 @@ pub fn runs_when_opened(path: &std::path::Path) -> bool {
     const EXTS: &[&str] = &[
         "exe", "com", "bat", "cmd", "msi", "msp", "scr", "pif", "cpl", "msc", "jar", "js", "jse", "vbs", "vbe", "wsf", "wsh", "hta", "ps1",
         "psm1", "reg", "lnk", "url", "inf", "scf", "gadget", "application", "appref-ms", "chm", "py", "pyw", "pyz", "pl", "rb", "sh", "desktop",
-        "command", "appimage", "settingcontent-ms", "library-ms", "search-ms", "msix", "appx", "ahk",
+        "command", "appimage", "settingcontent-ms", "library-ms", "search-ms", "msix", "appx", "ahk", "wsc", "sct", "ps1xml", "psd1", "xll", "mst",
+        "diagcab", "jnlp", "xbap", "vb", "appinstaller", "msixbundle", "appxbundle",
     ];
     path.extension().is_some_and(|e| EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()))
 }

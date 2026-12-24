@@ -10,6 +10,9 @@ on:
     tags: ["v*"]
   pull_request:
 
+# Les actions sont fixées par leur identifiant de commit : une étiquette (v4…)
+# peut être déplacée, et Lucarne installe toute seule ce que ce fichier produit.
+
 # Lecture seule par défaut ; seul le job « release » peut écrire.
 permissions:
   contents: read
@@ -21,9 +24,11 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Dépendances système
         run: |
           sudo apt-get update -qq
@@ -40,7 +45,7 @@ jobs:
           cargo build --locked --example selftest
       - name: Journaux de la cible
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-logs
           path: /tmp/lucarne-target/*.log
@@ -49,15 +54,17 @@ jobs:
     needs: test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-packager
       # Compile en release puis produit target/packager/lucarne_<version>_x64-setup.exe
       - run: cargo packager --release --formats nsis
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Lucarne-windows
           path: |
@@ -68,16 +75,18 @@ jobs:
     needs: test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # libfuse2 : linuxdeploy (utilisé pour l'AppImage) est lui-même une AppImage.
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends \
             pkg-config libxkbcommon-dev libwayland-dev libfontconfig1-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libfuse2t64
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-packager
       # Contournement : cargo-packager met en cache AppRun avec le mode 0744, que
@@ -89,7 +98,7 @@ jobs:
             chmod 755 ~/.cache/.cargo-packager/AppImage/AppRun-*
             cargo packager --release --formats appimage
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Lucarne-linux
           path: |
@@ -104,7 +113,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       # Ces noms servent à la mise à jour automatique (src/update.rs) : ne pas les changer.
       # upload-artifact garde l'arborescence sous le plus proche dossier commun
       # (target/) : release/… pour les binaires, packager/… pour les installeurs.
@@ -112,7 +121,7 @@ jobs:
           mv Lucarne-windows/release/lucarne.exe lucarne-${GITHUB_REF_NAME}-windows-portable.exe
           mv Lucarne-linux/release/lucarne lucarne-${GITHUB_REF_NAME}-linux
           mv Lucarne-windows/packager/*-setup.exe Lucarne-linux/packager/*.deb Lucarne-linux/packager/*.AppImage .
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             lucarne-*-windows-portable.exe

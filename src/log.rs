@@ -2,6 +2,7 @@
 //! une ligne horodatée par ligne affichée, sans les codes de couleur ANSI.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 /// Convertit le flux brut du terminal en lignes de texte.
 pub struct LogWriter<W: Write> {
@@ -17,14 +18,12 @@ pub struct LogWriter<W: Write> {
 #[derive(Clone, Copy, PartialEq)]
 enum Esc {
     None,
-    /// ESC reçu
+    /// ESC reçu, et ses octets intermédiaires (ESC ( B)
     Start,
     /// ESC [ … (CSI) jusqu'à un octet final 0x40–0x7E
     Csi,
-    /// ESC ] … (OSC) jusqu'à BEL ou ESC \
+    /// ESC ] … (OSC), ESC P … (DCS) : texte à ignorer jusqu'à BEL ou ESC \
     Osc,
-    /// ESC reçu dans un OSC : peut-être la fin (ESC \)
-    OscEnd,
 }
 
 impl<W: Write> LogWriter<W> {
@@ -45,27 +44,28 @@ impl<W: Write> LogWriter<W> {
                 Esc::Start => {
                     self.esc = match b {
                         b'[' => Esc::Csi,
-                        b']' => Esc::Osc,
-                        _ => Esc::None, // séquence à deux octets (ESC =, ESC 7…)
+                        b']' | b'P' | b'X' | b'^' | b'_' => Esc::Osc,
+                        0x1b | b' '..=b'/' => Esc::Start, // l'octet final suit
+                        _ => Esc::None, // séquence à deux octets (ESC =, ESC 7, ESC \…)
                     };
                     continue;
                 }
                 Esc::Csi => {
-                    if (0x40..=0x7e).contains(&b) {
-                        self.esc = Esc::None;
+                    match b {
+                        0x1b => self.esc = Esc::Start,
+                        0x40..=0x7e => self.esc = Esc::None,
+                        _ => {}
                     }
                     continue;
                 }
                 Esc::Osc => {
                     match b {
                         0x07 => self.esc = Esc::None,
-                        0x1b => self.esc = Esc::OscEnd,
+                        // ESC \ le termine ; toute autre séquence l'interrompt
+                        // (titre coupé, fichier binaire affiché).
+                        0x1b => self.esc = Esc::Start,
                         _ => {}
                     }
-                    continue;
-                }
-                Esc::OscEnd => {
-                    self.esc = if b == b'\\' { Esc::None } else { Esc::Osc };
                     continue;
                 }
                 Esc::None => {}
@@ -126,6 +126,26 @@ impl<W: Write> LogWriter<W> {
     }
 }
 
+/// Crée `dir/<stamp>.log`, ou `<stamp>-2.log`… : deux onglets ouverts à la même
+/// seconde n'écrivent pas dans le même fichier. Sous Unix, lisible par
+/// l'utilisateur seul : un terminal affiche parfois des secrets.
+pub fn create(dir: &Path, stamp: &str) -> std::io::Result<(std::fs::File, PathBuf)> {
+    std::fs::create_dir_all(dir)?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut path = dir.join(format!("{stamp}.log"));
+    let mut n = 1;
+    loop {
+        match o.open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            r => return r.map(|f| (f, path)),
+        }
+        path = dir.join(format!("{stamp}-{n}.log"));
+    }
+}
+
 /// Nom de fichier sûr (Windows compris) à partir du nom d'une session.
 pub fn safe_name(s: &str) -> String {
     let out: String = s
@@ -160,6 +180,23 @@ mod tests {
         assert_eq!(s, "[T] OK fini !\n");
         let s = run(&[b"a\x1b]2;titre\x1b\\b\n"]);
         assert_eq!(s, "[T] ab\n", "OSC terminé par ESC \\");
+    }
+
+    #[test]
+    fn autres_sequences_retirees() {
+        assert_eq!(run(&[b"\x1b[1mgras\x1b(B\x1b[m fini\n"]), "[T] gras fini\n", "tput sgr0");
+        assert_eq!(run(&[b"a\x1bP1$r0m\x1b\\b\x1b7c\n"]), "[T] abc\n", "DCS");
+        // Titre jamais terminé : la suite du journal n'est pas avalée.
+        assert_eq!(run(&[b"\x1b]0;titre\x1b[0m$ ls\nun\n"]), "[T] $ ls\n[T] un\n");
+    }
+
+    #[test]
+    fn deux_journaux_a_la_meme_seconde() {
+        let d = std::env::temp_dir().join(format!("lucarne-log2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let names: Vec<_> = (0..3).map(|_| create(&d, "12h").unwrap().1.file_name().unwrap().to_owned()).collect();
+        assert_eq!(names, ["12h.log", "12h-2.log", "12h-3.log"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
