@@ -871,7 +871,7 @@ mod tests {
             assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o750, "[{name}]");
             assert!(!d.join("run.sh.lucarne-part").exists(), "[{name}] pas de copie qui traîne");
             // Connexion coupée en route : l'original reste entier.
-            let (code, ..) = run_sh(sh, &upload_cmd(&ds, 100), b"tronq");
+            let (code, ..) = run_sh(sh.clone(), &upload_cmd(&ds, 100), b"tronq");
             assert!(code != 0 && !d.join("run.sh.lucarne-part").exists(), "[{name}]");
             assert_eq!(std::fs::read(&dest).unwrap(), b"nouveau contenu", "[{name}]");
             // Pendant l'envoi d'un fichier existant, sa copie n'est lisible que par nous.

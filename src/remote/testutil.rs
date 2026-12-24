@@ -156,7 +156,7 @@ pub(crate) fn shells() -> Vec<(String, Sh)> {
         // Dossier d'applets : ls, stat, mv… viennent alors de BusyBox.
         let applets = std::env::temp_dir().join(format!("lucarne-bb-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&applets);
-        for a in ["sh", "ls", "stat", "cat", "mv", "chmod", "chown", "cp", "pwd", "printf", "rm", "mkdir", "dirname", "find", "true", "tar", "df", "tail", "mktemp", "wc", "md5sum", "readlink"] {
+        for a in ["sh", "ls", "stat", "cat", "mv", "chmod", "chown", "cp", "pwd", "printf", "rm", "mkdir", "dirname", "find", "true", "tar", "df", "tail", "mktemp", "wc", "md5sum", "readlink", "tr"] {
             let _ = std::os::unix::fs::symlink(&bb, applets.join(a));
         }
         v.push(("busybox".to_string(), Sh { prog: applets.join("sh"), path: Some(applets) }));

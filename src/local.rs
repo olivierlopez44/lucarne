@@ -253,10 +253,10 @@ mod tests {
 
     #[test]
     fn choix_du_shell_local() {
-        let (p, a) = shell_command("");
+        let (p, _a) = shell_command("");
         assert!(!p.is_empty(), "un shell par défaut");
         #[cfg(windows)]
-        assert!(shell_name(&p) == "pwsh" || shell_name(&p) == "powershell" || p == "cmd.exe", "{p} {a:?}");
+        assert!(shell_name(&p) == "pwsh" || shell_name(&p) == "powershell" || p == "cmd.exe", "{p} {_a:?}");
         assert_eq!(shell_command("cmd.exe"), ("cmd.exe".to_string(), vec![]));
         assert_eq!(shell_command("  bash --login -i "), ("bash".to_string(), vec!["--login".to_string(), "-i".to_string()]));
         assert_eq!(
