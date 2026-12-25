@@ -16,34 +16,14 @@ pub(super) fn sudo_for_parts(s: &Session, now: bool, pw: &Option<String>, login:
     Sudo { enabled: s.use_sudo || now, password }
 }
 
-/// Action à rejouer quand le transfert en cours vient d'être refusé.
-pub(super) fn failed_pending(tab: &mut Tab) -> Option<Pending> {
-    tab.files.transfer = None;
-    tab.files.transfer_task = None;
-    if tab.files.take_sending().is_some() {
-        return Some(Pending::Sync(true));
-    }
-    if let Some(p) = tab.files.current_download.take() {
-        return Some(p);
-    }
-    let dir = tab.files.upload_dir.clone();
-    let mut paths: Vec<_> = std::mem::take(&mut tab.files.current_upload).into_iter().map(|p| (dir.clone(), p)).collect();
-    paths.extend(tab.files.queue.drain(..));
-    (!paths.is_empty()).then_some(Pending::Upload(paths))
-}
-
 /// Lance (ou relance) une action d'écriture avec le mode d'écriture courant.
 fn run_pending(tab: &mut Tab, p: Pending) -> Task<Msg> {
     let Some(r) = tab.files.remote() else { return Task::none() };
     let id = tab.id;
     let sudo = sudo_for(tab);
     match p {
-        Pending::Upload(paths) => {
-            let mut q: VecDeque<_> = paths.into();
-            q.extend(tab.files.queue.drain(..));
-            tab.files.queue = q;
-            next_upload(tab)
-        }
+        // Il attend dans la liste : `start_jobs` le relance.
+        Pending::Job(_) => Task::none(),
         Pending::Edit(local) => {
             // Le prochain tick renverra le fichier (avec le nouveau mode).
             if let Some(ed) = tab.files.edits.iter_mut().find(|e| e.local == local) {
@@ -52,12 +32,7 @@ fn run_pending(tab: &mut Tab, p: Pending) -> Task<Msg> {
             }
             Task::none()
         }
-        Pending::Download(items) => start_downloads(tab, items),
-        Pending::Sync(_) => start_compare(tab),
-        Pending::EditOpen(name) => {
-            tab.files.selected = vec![name];
-            Task::done(Msg::EditRemote)
-        }
+        Pending::Compare => start_compare(tab),
         Pending::Mkdir(path) => {
             let p = Pending::Mkdir(path.clone());
             Task::perform(
@@ -160,13 +135,15 @@ impl App {
                 } else {
                     self.tabs[i].sudo_now = true;
                 }
-                return run_pending(&mut self.tabs[i], pending);
+                let t = &mut self.tabs[i];
+                return Task::batch([run_pending(t, pending), start_jobs(t)]);
             }
             Msg::DeniedCancel => {
                 if let Some(t) = self.active_tab() {
-                    t.files.denied = None;
+                    let refused = t.files.denied.take().map(|(_, p)| p);
+                    drop_refused(t, refused);
                     t.files.status = "Écriture annulée".into();
-                    return next_upload(t);
+                    return start_jobs(t);
                 }
             }
             Msg::SudoInput(v) => {
@@ -178,15 +155,16 @@ impl App {
                 if let Some(t) = self.active_tab() {
                     let Some(pending) = t.files.sudo_ask.take() else { return Task::none() };
                     t.sudo_pw = Some(std::mem::take(&mut t.files.sudo_input));
-                    return run_pending(t, pending);
+                    return Task::batch([run_pending(t, pending), start_jobs(t)]);
                 }
             }
             Msg::SudoCancel => {
                 if let Some(t) = self.active_tab() {
-                    t.files.sudo_ask = None;
+                    let refused = t.files.sudo_ask.take();
+                    drop_refused(t, refused);
                     t.files.sudo_input.clear();
                     t.files.status = "Écriture annulée".into();
-                    return next_upload(t);
+                    return start_jobs(t);
                 }
             }
             Msg::NewDirStart => {

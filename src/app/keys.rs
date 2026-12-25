@@ -74,6 +74,12 @@ pub(crate) enum Shortcut {
     /// Tab / Maj+Tab : champ suivant / précédent (fiche, préférences…).
     FocusNext,
     FocusPrev,
+    // Dans la liste de fichiers cliquée en dernier.
+    ListUp,
+    ListDown,
+    ListOpen,
+    /// Dossier parent.
+    ListParent,
 }
 
 /// Associe une touche à un raccourci. `captured` : la touche a déjà été
@@ -114,6 +120,10 @@ pub(super) fn shortcut(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers, 
         (Key::Named(Named::F5), _) => Some(Shortcut::Refresh),
         (Key::Named(Named::Delete), _) => Some(Shortcut::Delete),
         (Key::Named(Named::Escape), _) => Some(Shortcut::Escape),
+        (Key::Named(Named::ArrowUp), _) if m.is_empty() => Some(Shortcut::ListUp),
+        (Key::Named(Named::ArrowDown), _) if m.is_empty() => Some(Shortcut::ListDown),
+        (Key::Named(Named::Enter), _) if m.is_empty() => Some(Shortcut::ListOpen),
+        (Key::Named(Named::Backspace), _) if m.is_empty() => Some(Shortcut::ListParent),
         (Key::Named(Named::Tab), _) if !ctrl => Some(if shift { Shortcut::FocusPrev } else { Shortcut::FocusNext }),
         _ => None,
     }
@@ -195,6 +205,8 @@ impl App {
         let confirm = self.snippet_confirm.is_some();
         let Some(t) = self.active_tab() else { return Task::none() };
         let f = &t.files;
+        let inline = f.new_dir.is_some() || f.rename.is_some() || f.chmod.is_some() || f.confirm_delete;
+        let filtered = [f.last_pane, Pane::Remote, Pane::Local].into_iter().find(|p| !f.filter[*p as usize].is_empty());
         let msg = if t.menu.is_some() {
             Msg::TermMenuClose
         } else if confirm {
@@ -211,6 +223,8 @@ impl App {
             Msg::SyncCancel
         } else if let Some(e) = f.edits.iter().find(|e| e.conflict.is_some()) {
             Msg::EditConflict(e.local.clone(), EditChoice::Later)
+        } else if let Some(p) = filtered.filter(|_| !inline) {
+            Msg::Filter(p, String::new())
         } else {
             Msg::CancelInline
         };
@@ -226,7 +240,10 @@ impl App {
         }
         match sc {
             // Les fichiers ne se voient pas : ne rien y faire.
-            Shortcut::Rename | Shortcut::Delete | Shortcut::Refresh | Shortcut::SelectAll if self.screen_open() => {}
+            Shortcut::Rename | Shortcut::Delete | Shortcut::Refresh | Shortcut::SelectAll | Shortcut::ListUp | Shortcut::ListDown | Shortcut::ListOpen
+            | Shortcut::ListParent
+                if self.screen_open() => {}
+            Shortcut::ListUp | Shortcut::ListDown | Shortcut::ListOpen | Shortcut::ListParent => return self.list_key(sc),
             Shortcut::NewSession => return self.update(Msg::NewSession),
             Shortcut::LocalTerminal => return self.update(Msg::OpenLocalTerm),
             Shortcut::CloseTab => {
@@ -253,11 +270,8 @@ impl App {
             Shortcut::Refresh => return Task::batch([self.update(Msg::Refresh), self.update(Msg::LocalRefresh)]),
             Shortcut::SelectAll => {
                 if let Some(t) = self.active_tab() {
-                    let f = &mut t.files;
-                    match f.last_pane {
-                        Pane::Remote => f.selected = f.entries.iter().map(|e| e.name.clone()).collect(),
-                        Pane::Local => f.local_selected = f.local_entries.iter().map(|e| e.name.clone()).collect(),
-                    }
+                    let pane = t.files.last_pane;
+                    *t.files.selection(pane).0 = t.files.shown(pane).into_iter().map(|e| e.name.clone()).collect();
                 }
             }
             Shortcut::FocusNext => return iced::widget::operation::focus_next(),

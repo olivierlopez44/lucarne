@@ -142,9 +142,12 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         ("Suppr", "Supprimer la sélection (cible)"),
         ("F5", "Actualiser les deux panneaux"),
         ("Ctrl+A", "Tout sélectionner (dernier panneau cliqué)"),
+        ("↑ / ↓", "Fichier précédent / suivant"),
+        ("Entrée", "Ouvrir, comme un double-clic"),
+        ("Retour arrière", "Dossier parent"),
         ("Ctrl+clic  /  Maj+clic", "Sélection multiple / plage"),
         ("Ctrl + / Ctrl − / Ctrl 0", "Taille de l'interface"),
-        ("Échap", "Fermer un menu, une boîte ou une fiche"),
+        ("Échap", "Fermer un menu, une boîte ou une fiche ; vider le filtre"),
         ("Tab / Maj+Tab", "Champ suivant / précédent"),
         ("Les tiennes", "Commandes favorites : ⚡ en bas à gauche"),
     ];

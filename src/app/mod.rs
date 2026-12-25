@@ -29,16 +29,17 @@ pub(crate) use msg::*;
 pub(crate) use snippets::{SnippetForm, snippet_name_id};
 pub(crate) use ssh::*;
 pub(crate) use state::*;
+pub(crate) use transfers::{Job, Work};
 pub(crate) use vnc::{EDGE, Vnc, VncMsg};
 
 use connection::{begin_connect, open_serial, start_tunnels, mark_lost, session_params};
 use edit::{poll_edits, unsent_edits};
 use files::{list, list_local};
 use keys::pass_keys;
-use ops::{failed_pending, sudo_for};
+use ops::sudo_for;
 use terminal::{SharedLog, cwd_after, open_shell, start_local_shell, stop_log};
 use vnc::open_vnc;
-use transfers::{end_transfer, next_upload, run_transfer, start_compare, start_downloads, start_drag_out};
+use transfers::{add_job, drop_refused, history_items, start_compare, start_drag_out, start_jobs};
 
 use crate::style;
 use iced::keyboard::Modifiers;
@@ -46,7 +47,6 @@ use iced::{Event, Point, Size, Subscription, Task, event, window};
 use lucarne::{history, local, log as tlog, remote, serial, session, update};
 use remote::{Auth, ConnectError, ConnectParams, Denied, Entry, OpError, Remote, RemoteInput, Sudo, Transfer};
 use session::{AuthMethod, Session, Store};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -97,6 +97,8 @@ pub(crate) struct App {
     pub(crate) broadcast_line: String,
     /// Assistant « créer et installer une clé ».
     pub(crate) key_assist: KeyAssist,
+    /// Sessions ouvertes à la dernière fermeture, proposées tant qu'aucun onglet n'est ouvert.
+    pub(crate) reopen: Vec<u64>,
     /// Fermeture à confirmer (transfert en cours, édition non envoyée).
     pub(crate) closing: Option<Closing>,
     /// Ports série présents (relevés à l'ouverture d'une fiche).
@@ -135,10 +137,13 @@ impl App {
     }
 
     /// État initial avec un jeu de sessions donné (utilisé aussi par les tests).
-    pub(super) fn with_store(store: Store) -> Self {
+    pub(super) fn with_store(mut store: Store) -> Self {
         style::set_light(store.prefs.light);
+        let mut reopen = std::mem::take(&mut store.layout.open_tabs);
+        reopen.retain(|id| store.sessions.iter().any(|s| s.id == *id));
         Self {
             store,
+            reopen,
             editor: None,
             confirm_delete_session: None,
             hovered_session: None,
@@ -262,6 +267,13 @@ impl App {
         for text in changed {
             self.notify(text);
         }
+        // Retenu à chaque ouverture ou fermeture d'onglet, et non en quittant :
+        // la liste survit ainsi à un arrêt brutal du PC.
+        let open: Vec<u64> = self.tabs.iter().filter(|t| !t.local).map(|t| t.session.id).collect();
+        if open != self.store.layout.open_tabs {
+            self.store.layout.open_tabs = open;
+            self.save_store();
+        }
         task
     }
 
@@ -308,7 +320,7 @@ impl App {
             Msg::NewSession | Msg::SerialScan | Msg::SerialPorts(..) | Msg::ImportSsh | Msg::DuplicateSession(..) | Msg::EditSession(..) | Msg::DeleteSession(..)
             | Msg::HoverSession(..) | Msg::ToggleFavorite(..) | Msg::Search(..) | Msg::ToggleGroup(..)
             | Msg::Connect(..) | Msg::ConnectNew(..) | Msg::OpenLocalTerm | Msg::SelectTab(..) | Msg::CloseTab(..) | Msg::CloseWindow | Msg::CloseConfirm(..)
-            | Msg::KeyAssistPw(..) | Msg::KeyAssistRun | Msg::KeyAssistDone(..) | Msg::OpenGroup(..) => self.update_sessions(msg),
+            | Msg::KeyAssistPw(..) | Msg::KeyAssistRun | Msg::KeyAssistDone(..) | Msg::OpenGroup(..) | Msg::ReopenTabs => self.update_sessions(msg),
             Msg::Terminal(..) | Msg::RestartShell | Msg::ShellOpened(..) | Msg::ShellCwd(..) | Msg::TermCursor(..) | Msg::TermMenuOpen
             | Msg::TermMenuClose | Msg::TermCopy | Msg::TermPaste | Msg::TermPasteText(..) | Msg::TermScrollTo(..)
             | Msg::TermClear | Msg::ToggleBroadcast | Msg::BroadcastInclude(..) | Msg::BroadcastLine(..)
@@ -324,18 +336,17 @@ impl App {
             | Msg::MouseUp | Msg::LocalListed(..) | Msg::LocalOpen(..) | Msg::LocalHover(..) | Msg::LocalUp
             | Msg::LocalRefresh | Msg::LocalInput(..) | Msg::LocalSubmit | Msg::LocalBrowse | Msg::LocalBrowsed(..)
             | Msg::Modifiers(..) | Msg::ListScroll(..) | Msg::FileMenuOpen(..) | Msg::CopyPath(..)
-            | Msg::LocalOpenSystem(..) | Msg::LocalReveal(..) | Msg::SortBy(..) => self.update_files(msg),
+            | Msg::LocalOpenSystem(..) | Msg::LocalReveal(..) | Msg::SortBy(..) | Msg::Filter(..) | Msg::FilterOpen(..) => self.update_files(msg),
             Msg::ChmodStart | Msg::ChmodInput(..) | Msg::ChmodOk | Msg::PrivDone(..) | Msg::SudoOnce
             | Msg::SudoAlways | Msg::DeniedCancel | Msg::SudoInput(..) | Msg::SudoSubmit | Msg::SudoCancel
             | Msg::NewDirStart | Msg::NewDirName(..) | Msg::NewDirOk | Msg::RenameStart | Msg::RenameName(..)
             | Msg::RenameOk | Msg::DeleteAsk | Msg::DeleteConfirm | Msg::CancelInline => self.update_ops(msg),
             Msg::FileHovered | Msg::HoverLeft | Msg::FileDropped(..) | Msg::UploadPick | Msg::UploadPicked(..)
             | Msg::Download | Msg::DownloadTo(..) | Msg::DownloadToDir(..) | Msg::Transfer(..)
-            | Msg::DownloadInto(..) | Msg::OverwriteAll | Msg::OverwriteSkip | Msg::OverwriteCancel | Msg::UploadReplace(..) | Msg::TransferCancel
+            | Msg::DownloadInto(..) | Msg::OverwriteAll | Msg::OverwriteSkip | Msg::OverwriteCancel | Msg::UploadReplace(..) | Msg::TransferCancel(..)
             | Msg::SyncCompare | Msg::SyncReady(..) | Msg::SyncSend | Msg::SyncCancel
-            | Msg::DragOutReady(..) | Msg::DragOutDone(..) => self.update_transfers(msg),
+            | Msg::StartJobs(..) | Msg::DragOutDone(..) => self.update_transfers(msg),
             Msg::EditRemote
-            | Msg::EditReady(..)
             | Msg::EditOpened(..)
             | Msg::EditTransfer(..)
             | Msg::EditChecked(..)
@@ -383,7 +394,7 @@ impl App {
             Subscription::none()
         };
         // Bouton relâché n'importe où : fin d'un éventuel glisser de fichier.
-        let pressing = self.dnd.is_some() || self.tabs.iter().any(|t| t.files.drag_out.is_some());
+        let pressing = self.dnd.is_some() || self.tabs.iter().any(|t| t.files.jobs.iter().any(|j| matches!(j.work, Work::DragOut { .. })));
         let release = if pressing {
             event::listen_with(|e, _, _| match e {
                 Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Msg::MouseUp),

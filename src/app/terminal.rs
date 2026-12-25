@@ -228,6 +228,11 @@ impl App {
                         tab.shell_cwd = None;
                         tab.find = None;
                         let focus = iced_term::TerminalView::focus(term.widget_id().clone());
+                        let first = tab.session.on_connect.trim();
+                        if tab.session.is_ssh() && !first.is_empty() {
+                            let typed = format!("{first}\r").into_bytes();
+                            term.handle(iced_term::Command::ProxyToBackend(iced_term::BackendCommand::Write(typed)));
+                        }
                         tab.term = Some(term);
                         tab.shell_ended = false;
                         if auto {

@@ -63,6 +63,13 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 - **Connexion** : un gros collage ne bloque plus le terminal, « Annuler » abandonne vraiment, les serveurs qui demandent le mot de passe par une question sont acceptés.
 - **Fenêtre** : une fiche commencée ou un transfert en attente demande confirmation avant de fermer.
 
+**Nouveau dans la 0.7.0** :
+
+- **Liste des transferts** : trois avancent en même temps, les autres attendent leur tour. Chacun s'annule séparément.
+- **Fichiers** : un filtre au-dessus de chaque liste, et la navigation au clavier (flèches, Entrée, Retour arrière).
+- **Sessions** : un bouton rouvre celles de la dernière fois, et une commande peut être lancée à chaque connexion.
+- **Historique** : les transferts annulés ou coupés y figurent aussi.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images

@@ -223,6 +223,8 @@ pub struct Remote {
     handle: client::Handle<Handler>,
     /// Connexion au relais : la lâcher couperait celle-ci.
     relay: Option<Arc<Remote>>,
+    /// Fichiers qui passent en ce moment, tous transferts confondus (`transfer::STREAMS`).
+    streams: tokio::sync::Semaphore,
 }
 
 impl std::fmt::Debug for Remote {
@@ -283,7 +285,7 @@ pub async fn connect(p: ConnectParams) -> Result<Arc<Remote>, ConnectError> {
     if !ok {
         return Err(AUTH_REFUSED.to_string().into());
     }
-    Ok(Arc::new(Remote { handle, relay }))
+    Ok(Arc::new(Remote { handle, relay, streams: tokio::sync::Semaphore::new(transfer::STREAMS) }))
 }
 
 async fn authenticate(handle: &mut client::Handle<Handler>, user: &str, auth: Auth) -> Result<bool, String> {

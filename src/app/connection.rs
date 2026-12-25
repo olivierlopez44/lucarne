@@ -49,7 +49,7 @@ fn connect(tab: &mut Tab) -> Task<Msg> {
     task
 }
 
-/// Rend les lignes d'historique du transfert coupé, s'il y en avait un.
+/// Rend les lignes d'historique des transferts coupés, s'il y en avait.
 #[must_use]
 pub(super) fn mark_lost(tab: &mut Tab, why: &str) -> Vec<history::Item> {
     let mut items = vec![];
@@ -60,14 +60,17 @@ pub(super) fn mark_lost(tab: &mut Tab, why: &str) -> Vec<history::Item> {
             in_flight: false,
             last_error: why.to_string(),
         };
-        let cut = tab.files.transfer.is_some();
-        items = end_transfer(tab, false, "coupé avant la fin du transfert");
-        if cut || !tab.files.queue.is_empty() {
+        // Celui qui attend ta réponse (sudo) sera rejoué après la reconnexion.
+        let asked = match (&tab.files.denied, &tab.files.sudo_ask) {
+            (Some((_, Pending::Job(id))), _) | (_, Some(Pending::Job(id))) => Some(*id),
+            _ => None,
+        };
+        let (kept, cut): (Vec<Job>, Vec<Job>) = std::mem::take(&mut tab.files.jobs).into_iter().partition(|j| Some(j.id) == asked);
+        tab.files.jobs = kept;
+        items = cut.iter().flat_map(|j| history_items(&tab.session, j, false, "coupé avant la fin du transfert")).collect();
+        if !cut.is_empty() {
             tab.files.status = "Erreur : transfert interrompu par la coupure, à relancer après la reconnexion".into();
         }
-        tab.files.transfer_task = None;
-        tab.files.queue.clear();
-        tab.files.drag_out = None;
         tab.files.sync = None;
         tab.files.listing.cancel();
         // Fichier en édition qui partait : renvoyé à la reconnexion.
@@ -157,7 +160,7 @@ impl App {
                         } else {
                             tab.files.cwd.clone()
                         };
-                        return Task::batch([open_shell(tab), list(tab, dir), start_tunnels(tab)]);
+                        return Task::batch([open_shell(tab), list(tab, dir), start_tunnels(tab), start_jobs(tab)]);
                     }
                     Err(e) => {
                         let host_key_issue = !matches!(e, ConnectError::Other(_));

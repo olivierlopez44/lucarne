@@ -9,8 +9,6 @@ const WINDOW: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone)]
 pub struct Rate {
-    /// Transfert suivi (libellé affiché) : un autre libellé = nouveau transfert.
-    pub label: String,
     start: Instant,
     samples: VecDeque<(Instant, u64)>,
     done: u64,
@@ -18,8 +16,8 @@ pub struct Rate {
 }
 
 impl Rate {
-    pub fn new(label: &str, now: Instant) -> Self {
-        Self { label: label.to_string(), start: now, samples: VecDeque::from([(now, 0)]), done: 0, total: 0 }
+    pub fn new(now: Instant) -> Self {
+        Self { start: now, samples: VecDeque::from([(now, 0)]), done: 0, total: 0 }
     }
 
     /// Nouvelle progression. Renvoie faux si elle ne peut pas appartenir à ce
@@ -79,7 +77,7 @@ mod tests {
     #[test]
     fn vitesse_moyenne_et_temps_restant() {
         let t0 = Instant::now();
-        let mut r = Rate::new("↓ a", t0);
+        let mut r = Rate::new(t0);
         let ms = |n| t0 + Duration::from_millis(n);
         assert!(r.speed().is_none(), "pas de vitesse sans mesure");
         // 10 Mo/s réguliers pendant 1 s, sur 40 Mo.
@@ -98,7 +96,7 @@ mod tests {
     #[test]
     fn fenetre_glissante_suit_un_ralentissement() {
         let t0 = Instant::now();
-        let mut r = Rate::new("x", t0);
+        let mut r = Rate::new(t0);
         let s = |n| t0 + Duration::from_secs(n);
         // 10 s rapides (10 Mo/s), puis 5 s lentes (1 Mo/s).
         let mut done = 0;

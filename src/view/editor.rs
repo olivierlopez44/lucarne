@@ -220,6 +220,10 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
             ]
             .spacing(10),
         )
+        .push(field(
+            "Commande lancée à chaque connexion, reconnexions comprises",
+            input("ex. cd /opt/app && tail -f app.log", &s.on_connect, Ed::OnConnect).font(st::MONO).size(12).into(),
+        ))
         .push(field("Tunnels", tunnel_fields(s)))
         .push(option(
             s.remember_dirs,

@@ -1,6 +1,7 @@
 //! Panneaux de fichiers (cible et PC) : navigation, sélection, glisser interne, menu clic droit.
 
 use super::*;
+use super::keys::Shortcut;
 
 /// Clic dans une liste : simple, Ctrl (ajoute/retire) ou Maj (plage).
 pub(super) fn click_select(
@@ -48,7 +49,83 @@ pub(crate) fn list_id(pane: Pane) -> iced::widget::Id {
     iced::widget::Id::new(if pane == Pane::Remote { "liste-cible" } else { "liste-pc" })
 }
 
+/// Fait défiler une liste juste assez pour montrer sa ligne `i`.
+fn reveal(pane: Pane, i: usize) -> Task<Msg> {
+    use crate::view::{PITCH, ROW};
+    use iced::advanced::widget::operation::{Operation, Scrollable};
+    struct Reveal {
+        list: iced::widget::Id,
+        top: f32,
+    }
+    impl<T> Operation<T> for Reveal {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+        fn scrollable(&mut self, id: Option<&iced::widget::Id>, bounds: iced::Rectangle, _: iced::Rectangle, scroll: iced::Vector, state: &mut dyn Scrollable) {
+            if id != Some(&self.list) {
+                return;
+            }
+            let y = scroll.y.min(self.top).max(self.top + ROW - bounds.height);
+            if y != scroll.y {
+                state.scroll_to(iced::widget::scrollable::AbsoluteOffset { x: None, y: Some(y) });
+            }
+        }
+    }
+    iced::advanced::widget::operate(Reveal { list: list_id(pane), top: i as f32 * PITCH })
+}
+
 impl App {
+    /// Autre dossier affiché dans l'onglet `i` : montre la ligne choisie, sinon le haut.
+    fn after_move(&mut self, i: usize, pane: Pane) -> Task<Msg> {
+        let f = &self.tabs[i].files;
+        let sel = if pane == Pane::Remote { &f.selected } else { &f.local_selected };
+        match f.shown(pane).iter().position(|e| sel.contains(&e.name)) {
+            Some(n) if self.active == Some(i) => reveal(pane, n),
+            _ => self.scroll_top(i, pane),
+        }
+    }
+
+    /// Flèches, Entrée et Retour arrière : dans la liste cliquée en dernier.
+    pub(super) fn list_key(&mut self, sc: Shortcut) -> Task<Msg> {
+        let show_local = self.store.layout.show_local;
+        let confirm = self.snippet_confirm.is_some();
+        let Some(t) = self.active_tab().filter(|t| !confirm && t.session.is_ssh()) else { return Task::none() };
+        let local = t.local || (show_local && t.files.last_pane == Pane::Local);
+        let pane = if local { Pane::Local } else { Pane::Remote };
+        let f = &mut t.files;
+        // Une question ou une saisie porte sur la sélection : elle ne bouge pas dessous.
+        let asking = f.confirm_delete || f.denied.is_some() || f.sudo_ask.is_some() || f.overwrite.is_some() || !f.upload_ask.is_empty();
+        let typing = f.new_dir.is_some() || f.rename.is_some() || f.chmod.is_some();
+        if asking || typing || (local && matches!(f.sync, Some(Sync::Ready(_)))) {
+            return Task::none();
+        }
+        if sc == Shortcut::ListParent {
+            return self.update(if local { Msg::LocalUp } else { Msg::Up });
+        }
+        let names: Vec<String> = f.shown(pane).into_iter().map(|e| e.name.clone()).collect();
+        let filtered = !f.filter[pane as usize].is_empty();
+        let (sel, anchor) = f.selection(pane);
+        if sc == Shortcut::ListOpen {
+            let name = match (sel.as_slice(), names.as_slice()) {
+                ([one], _) => one.clone(),
+                // Seul nom trouvé par le filtre. Sans filtre, un deuxième Entrée ouvrirait la suite.
+                ([], [one]) if filtered => one.clone(),
+                _ => return Task::none(),
+            };
+            return self.update(if local { Msg::LocalOpen(name) } else { Msg::Open(name) });
+        }
+        let at = anchor.as_ref().filter(|a| sel.contains(a)).and_then(|a| names.iter().position(|n| n == a));
+        let i = match at {
+            None => 0,
+            Some(i) if sc == Shortcut::ListDown => (i + 1).min(names.len() - 1),
+            Some(i) => i.saturating_sub(1),
+        };
+        let Some(name) = names.get(i) else { return Task::none() };
+        *sel = vec![name.clone()];
+        *anchor = Some(name.clone());
+        reveal(pane, i)
+    }
+
     /// Remonte la liste de l'onglet `i` en haut (autre dossier affiché).
     fn scroll_top(&mut self, i: usize, pane: Pane) -> Task<Msg> {
         if self.active != Some(i) {
@@ -79,16 +156,26 @@ impl App {
                 }
                 match res {
                     Ok((cwd, entries)) => {
-                        let moved = f.cwd != cwd;
                         f.path_input = cwd.clone();
-                        f.cwd = cwd.clone();
+                        let from = std::mem::replace(&mut f.cwd, cwd.clone());
+                        let moved = from != cwd;
                         f.entries = entries;
                         remote::sort_entries(&mut f.entries, self.store.layout.remote_sort, self.store.layout.remote_desc);
-                        f.selected.clear();
+                        if moved {
+                            f.filter[Pane::Remote as usize].clear();
+                            f.selected.clear();
+                            // Remonté d'un cran : le dossier qu'on quitte est choisi.
+                            let left = from.rsplit('/').next().filter(|n| remote::parent(&from) == cwd && f.entries.iter().any(|e| e.name == *n));
+                            f.selected.extend(left.map(String::from));
+                            f.anchor = f.selected.first().cloned();
+                        } else {
+                            // Relu après un transfert : la sélection en cours reste.
+                            f.keep_shown_selected(Pane::Remote);
+                        }
                         let sid = self.tabs[i].session.id;
                         self.remember(sid, Some(cwd), None);
                         if moved {
-                            return self.scroll_top(i, Pane::Remote);
+                            return self.after_move(i, Pane::Remote);
                         }
                     }
                     Err(e) => {
@@ -158,7 +245,9 @@ impl App {
                     collapse_to = Some(name.clone());
                 } else {
                     click_select(sel, anchor, entries, &name, m);
+                    f.keep_shown_selected(pane); // une plage saute les lignes filtrées
                 }
+                let sel = f.selection(pane).0;
                 if !sel.contains(&name) {
                     self.dnd = None; // Ctrl+clic qui retire l'élément : rien à glisser
                     return Task::none();
@@ -193,8 +282,10 @@ impl App {
             Msg::HoverPane(p) => self.hover_pane = p,
             Msg::MouseUp => {
                 for t in &mut self.tabs {
-                    if let Some(d) = t.files.drag_out.as_mut() {
-                        d.released = true;
+                    for j in &mut t.files.jobs {
+                        if let Work::DragOut { released, .. } = &mut j.work {
+                            *released = true;
+                        }
                     }
                 }
                 let Some(d) = self.dnd.take() else { return Task::none() };
@@ -226,16 +317,24 @@ impl App {
                 }
                 match res {
                     Ok((dir, entries)) => {
-                        let moved = f.local_dir != dir;
                         f.local_input = dir.display().to_string();
-                        f.local_dir = dir.clone();
+                        let from = std::mem::replace(&mut f.local_dir, dir.clone());
+                        let moved = from != dir;
                         f.local_entries = entries;
                         remote::sort_entries(&mut f.local_entries, self.store.layout.local_sort, self.store.layout.local_desc);
-                        f.local_selected.clear();
+                        if moved {
+                            f.filter[Pane::Local as usize].clear();
+                            f.local_selected.clear();
+                            let left = from.file_name().map(|n| n.to_string_lossy().into_owned());
+                            f.local_selected.extend(left.filter(|n| from.parent() == Some(&dir) && f.local_entries.iter().any(|e| e.name == *n)));
+                            f.local_anchor = f.local_selected.first().cloned();
+                        } else {
+                            f.keep_shown_selected(Pane::Local);
+                        }
                         let sid = self.tabs[i].session.id;
                         self.remember(sid, None, Some(dir.display().to_string()));
                         if moved {
-                            return self.scroll_top(i, Pane::Local);
+                            return self.after_move(i, Pane::Local);
                         }
                     }
                     Err(e) => {
@@ -335,6 +434,20 @@ impl App {
                         },
                     );
                 }
+            }
+            Msg::Filter(pane, text) => {
+                let Some(i) = self.active else { return Task::none() };
+                let f = &mut self.tabs[i].files;
+                f.filter[pane as usize] = text;
+                f.last_pane = pane;
+                f.keep_shown_selected(pane);
+                return self.scroll_top(i, pane);
+            }
+            Msg::FilterOpen(pane) => {
+                if let Some(t) = self.active_tab() {
+                    t.files.last_pane = pane;
+                }
+                return self.list_key(Shortcut::ListOpen);
             }
             Msg::SortBy(pane, key) => {
                 let l = &mut self.store.layout;

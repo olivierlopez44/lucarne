@@ -35,6 +35,7 @@ pub(crate) enum Ed {
     UseSudo(bool),
     Favorite(bool),
     FollowCd(bool),
+    OnConnect(String),
     Jump(Option<u64>),
     Tunnel(TunnelEd),
     /// Réglages du port série ; aucun : session SSH.
@@ -156,7 +157,10 @@ pub(crate) enum Msg {
     DownloadTo(u64, PendingDownload),
     /// Idem pour plusieurs éléments (dossiers compris), dans un dossier choisi.
     DownloadToDir(u64, Vec<PendingDownload>),
-    Transfer(u64, Transfer),
+    /// Onglet, transfert de la liste, avancement.
+    Transfer(u64, u64, Transfer),
+    /// Lance ce qui attend dans la liste de cet onglet.
+    StartJobs(u64),
     RowPress(Pane, String),
     PressMove(Point),
     /// Toute touche pressée (raccourcis des commandes, puis raccourcis de l'appli).
@@ -201,7 +205,8 @@ pub(crate) enum Msg {
     OverwriteCancel,
     /// Remplacer (`true`) ou non les éléments qui existent déjà sur la cible.
     UploadReplace(bool),
-    TransferCancel,
+    /// Un transfert de la liste ; aucun : tous.
+    TransferCancel(Option<u64>),
     /// Comparer le dossier affiché du PC à celui de la cible.
     SyncCompare,
     SyncReady(u64, Result<remote::Plan, OpError>),
@@ -211,7 +216,6 @@ pub(crate) enum Msg {
     Noop,
     // Modifier un fichier distant
     EditRemote,
-    EditReady(u64, String, PathBuf, Result<(), String>),
     EditOpened(Result<(), String>),
     EditTransfer(u64, PathBuf, Transfer),
     /// MD5 actuel du fichier sur la cible, avant de renvoyer la copie du PC.
@@ -248,6 +252,10 @@ pub(crate) enum Msg {
     ChmodInput(String),
     ChmodOk,
     SortBy(Pane, remote::SortKey),
+    /// Texte du filtre d'une liste.
+    Filter(Pane, String),
+    /// Entrée dans le filtre : ouvrir la ligne choisie, ou la seule affichée.
+    FilterOpen(Pane),
     // Historique
     OpenHistory,
     CloseHistory,
@@ -259,6 +267,8 @@ pub(crate) enum Msg {
     KeyAssistDone(Result<String, String>),
     // Plusieurs cibles
     OpenGroup(String),
+    /// Rouvrir les sessions ouvertes la dernière fois.
+    ReopenTabs,
     ToggleBroadcast,
     BroadcastInclude(u64),
     BroadcastLine(String),
@@ -280,7 +290,6 @@ pub(crate) enum Msg {
     PrefShellPicked(Option<PathBuf>),
     PrefBrowseEditor,
     PrefEditorPicked(Option<PathBuf>),
-    DragOutReady(u64, Result<Vec<PathBuf>, String>),
     DragOutDone(Result<(), String>),
     // Mise à jour de Lucarne
     PrefAutoUpdate(bool),

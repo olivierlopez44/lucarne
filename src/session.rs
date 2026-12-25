@@ -51,6 +51,9 @@ pub struct Session {
     /// Le panneau de fichiers suit le dossier courant du terminal (`cd`).
     #[serde(default)]
     pub follow_cd: bool,
+    /// Commande tapée dans le terminal à chaque ouverture du shell, reconnexions comprises.
+    #[serde(default)]
+    pub on_connect: String,
     /// Session dont la machine sert de relais (`ProxyJump`).
     #[serde(default)]
     pub jump: Option<u64>,
@@ -116,6 +119,7 @@ impl Session {
             last_local_dir: String::new(),
             use_sudo: false,
             follow_cd: false,
+            on_connect: String::new(),
             jump: None,
             serial: None,
             vnc: None,
@@ -195,6 +199,9 @@ pub struct Layout {
     pub local_sort: crate::remote::SortKey,
     #[serde(default)]
     pub local_desc: bool,
+    /// Sessions des onglets ouverts, pour les rouvrir au démarrage suivant.
+    #[serde(default)]
+    pub open_tabs: Vec<u64>,
 }
 
 fn default_local_height() -> f32 {
@@ -215,6 +222,7 @@ impl Default for Layout {
             remote_desc: false,
             local_sort: Default::default(),
             local_desc: false,
+            open_tabs: vec![],
         }
     }
 }

@@ -16,6 +16,8 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
   - Le port n'est ouvert que pour ce PC (`127.0.0.1`), pas pour le réseau. S'il est déjà pris, Lucarne réessaie toutes les 2 s. La cible doit autoriser les tunnels (`AllowTcpForwarding`).
 
 **Sessions**
+- **Rouvrir les sessions de la dernière fois** : au démarrage, un bouton rouvre les onglets qui étaient là à la fermeture (ou à l'arrêt brutal du PC). Rien ne se connecte sans ce clic. Le terminal local n'est pas compris.
+- **Commande lancée à chaque connexion** : dans la fiche, par exemple `cd /opt/app && tail -f app.log`. Elle est tapée dans le terminal à l'ouverture, après chaque reconnexion et quand tu relances le shell. Elle est enregistrée en clair : n'y mets pas de mot de passe.
 - **Import de `~/.ssh/config`** (« Nouvelle session » → « Importer ~/.ssh/config ») : une session par `Host` nommé, avec `HostName`, `Port`, `User`, `IdentityFile`, les valeurs communes des motifs (`Host *`) et `ProxyJump`. Relancer l'import n'ajoute que les nouvelles machines. Ce qui ne marcherait pas (`ProxyCommand`, plusieurs relais, `Include`, `Match`) est écarté et signalé.
 - Port, utilisateur, clé privée (bouton Parcourir, `~/` accepté) ou mot de passe, dossier de départ
 - **Favoris** ★ et **groupes** (Labo, Banc d'essai, Client…), repliables
@@ -66,7 +68,10 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Glisser-déposer interne** d'un panneau à l'autre, dans les deux sens. Une vignette suit le curseur et la zone d'arrivée s'allume.
 - **Double-clic** sur un fichier du PC : il est envoyé dans le dossier courant de la cible. Double-clic sur un fichier de la cible : il est récupéré dans le dossier PC du bas.
 - Si un fichier existe déjà, sur le PC **ou sur la cible**, l'appli demande avant de le remplacer.
-- **Annuler** : la croix à côté de la progression arrête le transfert et ce qui attend. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens. Pendant une connexion, « Annuler » l'abandonne.
+- **Liste des transferts** : envois, récupérations, synchronisation et ouvertures pour édition s'ajoutent à la suite, sans attendre la fin du précédent. **Trois avancent à la fois**, chacun avec sa progression ; les autres sont « en attente » et partent dans l'ordre.
+  - Deux transferts qui touchent au même fichier, ou à un dossier et à son contenu, passent l'un après l'autre.
+  - Si l'un est refusé (sudo), il reste dans la liste en attendant ta réponse, et aucun nouveau ne démarre d'ici là. Ceux qui sont en cours continuent.
+- **Annuler** : la croix d'une ligne arrête ce transfert, ou le retire s'il attendait ; « Tout annuler » vide la liste. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens. Pendant une connexion, « Annuler » l'abandonne.
 - **Synchroniser un dossier** (icône dossier avec deux flèches, à droite de « Ce PC ») : compare le dossier ouvert côté PC avec celui ouvert côté cible, sous-dossiers compris, et montre ce qui est nouveau (`+`) ou modifié (`~`). « Envoyer » n'envoie que ces fichiers, vérifiés par MD5.
   - La comparaison porte sur la taille, puis sur le MD5 à taille égale. Sans `md5sum` sur la cible, les fichiers de même taille sont renvoyés.
   - **Rien n'est supprimé sur la cible** : les fichiers qu'elle est seule à avoir restent, et leur nombre est affiché. Ses liens symboliques ne sont pas remplacés.
@@ -83,11 +88,12 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
   - Pour lire via sudo : `sudo cat`.
   - Mot de passe sudo : avec une session à mot de passe, le mot de passe de connexion est essayé d'abord. Sinon, l'appli le demande une fois et le garde en mémoire pour la connexion, jamais sur le disque. Il passe par l'entrée standard de sudo, jamais sur la ligne de commande.
   - La liste des dossiers n'utilise pas sudo.
-- Navigation : double-clic, ↑, barre de chemin
-- **Envoi par glisser-déposer** depuis l'explorateur, fichiers et dossiers, avec progression et file d'attente. Tout ce qui attend part en un seul lot.
+- Navigation : double-clic, ↑, barre de chemin, ou au **clavier** après un clic dans une liste : ↑ ↓ pour choisir, Entrée pour ouvrir (comme un double-clic : un fichier est donc transféré), Retour arrière pour le dossier parent
+- **Filtrer** : le petit champ au-dessus de chaque liste ne garde que les noms qui contiennent le texte, sans tenir compte des majuscules. Entrée ouvre le seul élément trouvé, Échap ou ✕ montre tout. Changer de dossier vide le filtre. Un fichier caché par le filtre n'est jamais sélectionné, donc jamais supprimé ni envoyé avec les autres.
+- **Envoi par glisser-déposer** depuis l'explorateur, fichiers et dossiers, avec progression. Les fichiers lâchés ensemble partent en un seul lot.
 - **Récupération de dossiers entiers** : glisser un dossier de la cible vers « Ce PC » (ou vers l'Explorateur Windows), bouton Récupérer, clic droit « Récupérer le dossier dans le PC ». L'arborescence est recréée sur le PC, dossiers vides compris. Si le dossier existe déjà sur le PC, l'appli demande avant de fusionner. Les liens symboliques sont ignorés et comptés dans le message de fin, comme les fichiers supprimés de la cible pendant la copie (journaux qui tournent). Sans panneau « Ce PC », l'appli demande le dossier de destination.
 - **Dossiers de petits fichiers par `tar`** : à partir de 8 fichiers de moins de 1 Mo en moyenne, un dossier passe en une seule archive `tar` au lieu de trois allers-retours par fichier. À l'envoi, l'archive est extraite dans un dossier temporaire à côté de la destination, vérifiée (nombre de fichiers), puis mise en place : les fichiers remplacés gardent leurs droits, et les MD5 sont comparés. Sans `tar` ou sans la place pour cette copie, Lucarne reprend tout seul fichier par fichier.
-- **Transferts en parallèle** : les fichiers d'un dossier, envoyé comme récupéré, ou d'une sélection de plusieurs éléments (« Envoyer (n) »), passent **4 à la fois**, chacun sur son propre canal de la même connexion SSH. Pour beaucoup de petits fichiers, les allers-retours (ouverture du canal, `cat`, `md5sum`) se recouvrent au lieu de s'additionner. Un sous-dossier illisible arrête la récupération avec le diagnostic habituel et la proposition sudo, au lieu de laisser une copie incomplète.
+- **Transferts en parallèle** : les fichiers d'un dossier, envoyé comme récupéré, ou d'une sélection de plusieurs éléments (« Envoyer (n) »), passent **4 à la fois**, chacun sur son propre canal de la même connexion SSH (5 au plus quand plusieurs transferts avancent ensemble, car un serveur SSH n'accepte que 10 canaux par défaut). Pour beaucoup de petits fichiers, les allers-retours (ouverture du canal, `cat`, `md5sum`) se recouvrent au lieu de s'additionner. Un sous-dossier illisible arrête la récupération avec le diagnostic habituel et la proposition sudo, au lieu de laisser une copie incomplète.
 - **Débit affiché** pendant le transfert, à côté du pourcentage : vitesse sur les 3 dernières secondes et temps restant (`45 % · 11.8 Mo/s · reste 12 s`). Le message de fin et l'historique donnent la **vitesse moyenne** (`… · MD5 vérifié ✓ · 10.4 Mo/s`).
 - **Vérification MD5** après chaque envoi : le MD5 est calculé pendant l'envoi et comparé à `md5sum` sur la cible. Si la cible n'a pas `md5sum`, l'envoi est signalé « non vérifié ».
 - **Noms interdits sous Windows** (`:`, `*`, `?`, `CON`, `aux.txt`, point final…) : à la récupération, le caractère gênant est remplacé par `_` et le message de fin indique combien de noms ont été adaptés. Deux noms qui ne diffèrent que par la casse (`A.txt`, `a.txt`) ne s'écrasent pas : le second devient `a~2.txt`.
@@ -159,11 +165,14 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 | Suppr | Supprimer la sélection (cible seulement, avec confirmation) |
 | F5 | Actualiser cible + PC |
 | Ctrl+A | Tout sélectionner (dernier panneau cliqué) |
+| ↑ / ↓ | Fichier précédent / suivant (dernier panneau cliqué) |
+| Entrée | Ouvrir le dossier, ou transférer le fichier, comme un double-clic |
+| Retour arrière | Dossier parent |
 | Ctrl + / Ctrl − / Ctrl 0 | Taille de l'interface (Ctrl+à en AZERTY) |
-| Échap | Fermer ce qui est devant : menu, boîte, fiche (une fiche modifiée reste ouverte) |
+| Échap | Fermer ce qui est devant : menu, boîte, fiche (une fiche modifiée reste ouverte) ; sinon vider le filtre |
 | Tab / Maj+Tab | Champ suivant / précédent (hors terminal) |
 
-Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent au shell (nano, readline…) : utilise alors **Ctrl+Maj+T / W**, qui marchent partout. Pour chercher une session, clique d'abord hors du terminal.
+Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A, Suppr, Entrée, Retour arrière et les flèches restent au shell (nano, readline…) : utilise alors **Ctrl+Maj+T / W**, qui marchent partout. Pour chercher une session, clique d'abord hors du terminal.
 
 ## Sécurité et résilience
 
@@ -171,7 +180,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 - Un fichier, envoyé ou récupéré, est écrit à côté de sa destination puis renommé une fois complet (taille vérifiée). Coupure, annulation ou disque plein : l'ancien reste intact.
 - `sessions.toml` et `known_hosts` sont remplacés d'un coup. Un `sessions.toml` illisible est mis de côté (`sessions.illisible-….toml`) et signalé, jamais écrasé. Deux fenêtres de Lucarne ouvertes en même temps ne s'effacent pas leurs sessions.
 - Fermer la fenêtre ou un onglet demande confirmation si un transfert est en cours ou en attente, ou si une modification n'est pas partie. Une modification enregistrée dans l'éditeur **après** la fermeture n'est pas envoyée.
-- Après une coupure, le transfert interrompu est signalé (il n'est pas repris tout seul). Si l'authentification est refusée pendant une reconnexion, Lucarne attend 3 min entre deux essais pour ne pas faire bloquer le compte.
+- Après une coupure, les transferts en cours et en attente sont abandonnés et signalés (ils ne sont pas repris tout seuls). Si l'authentification est refusée pendant une reconnexion, Lucarne attend 3 min entre deux essais pour ne pas faire bloquer le compte.
 
 **La cible n'est pas crue sur parole**
 - Les noms et les archives qu'elle envoie ne peuvent pas faire écrire hors du dossier choisi sur le PC.
@@ -194,6 +203,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A et Suppr restent 
 
 - Le glisser vers l'explorateur utilise la crate `drag` sous Windows (validé) et macOS (jamais testé).
 - Les transferts parallèles partagent une seule connexion SSH, donc un seul processus `sshd` côté cible : sur un gros fichier unique, le débit reste limité par le chiffrement sur un cœur de la cible. Plusieurs connexions en parallèle seraient la piste suivante.
+- La comparaison d'une synchronisation attend que la liste des transferts soit vide.
 - Le suivi du `cd` a besoin de `/proc` sur la cible (Linux, BusyBox compris). Dans un `su` ou un `sudo -s`, le shell appartient à root : son dossier ne peut être lu que s'il est lisible par l'utilisateur de connexion, sinon le panneau ne bouge pas.
 - Un seul relais par session (pas de chaîne de rebonds).
 - Tunnels : TCP du PC vers la cible seulement (pas de `-R` ni de `-D`).

@@ -1,6 +1,6 @@
 [package]
 name = "lucarne"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 description = "Terminal SSH et explorateur de fichiers pour cibles embarquées sans SFTP"
 license = "MIT"
@@ -36,7 +36,7 @@ anyhow = "1.0.105"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 directories = "6.0.0"
 getrandom = "0.3"
-iced = { version = "0.14", features = ["tokio", "image", "canvas"] }
+iced = { version = "0.14", features = ["tokio", "image", "canvas", "advanced"] }
 iced_term = "0.8"
 ironrdp = { version = "0.19", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "pdu", "session", "svc"] }
 ironrdp-tokio = "0.14"

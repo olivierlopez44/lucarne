@@ -96,13 +96,40 @@ fn send_edit(tab: &mut Tab, local: &std::path::Path) -> Task<Msg> {
 }
 
 impl App {
+    /// Copie d'un fichier de la cible arrivée (ou non) : on l'ouvre et on la suit.
+    pub(super) fn edit_ready(&mut self, i: usize, remote_path: String, local: PathBuf, res: Result<(), String>) -> Task<Msg> {
+        let editor = self.store.prefs.editor.clone();
+        let f = &mut self.tabs[i].files;
+        if let Err(e) = res {
+            f.status = format!("Erreur : {e}");
+            return Task::none();
+        }
+        let (stamp, base_md5) = (file_stamp(&local), remote::md5_file(&local).ok());
+        f.edits.push(RemoteEdit {
+            remote_path,
+            local: local.clone(),
+            stamp,
+            unsent: false,
+            abandon: false,
+            uploading: false,
+            saves: 0,
+            base_md5,
+            sent_md5: None,
+            conflict: None,
+        });
+        f.status = "Ouvert dans l'éditeur : chaque enregistrement est renvoyé sur la cible".into();
+        Task::perform(open_in_editor(local, editor), Msg::EditOpened)
+    }
+
     /// Fichiers de la cible modifiés sur le PC.
     pub(super) fn update_edit(&mut self, msg: Msg) -> Task<Msg> {
         match msg {
             Msg::EditRemote => {
                 let copy = self.new_id();
                 if let Some(t) = self.active_tab() {
-                    let Some(r) = t.files.remote() else { return Task::none() };
+                    if t.files.remote().is_none() {
+                        return Task::none();
+                    }
                     let Some(e) = t.files.selected_entry().cloned() else {
                         t.files.status = "Sélectionne un seul fichier à modifier".into();
                         return Task::none();
@@ -121,9 +148,8 @@ impl App {
                         let editor = self.store.prefs.editor.clone();
                         return Task::perform(open_in_editor(local, editor), Msg::EditOpened);
                     }
-                    if t.files.transfer.is_some() {
-                        t.files.status = "Un transfert est déjà en cours".into();
-                        return Task::none();
+                    if t.files.jobs.iter().any(|j| matches!(&j.work, Work::Edit { remote, .. } if *remote == remote_path)) {
+                        return Task::none(); // déjà demandé
                     }
                     let dir = local::work_dir().map(|d| d.join(format!("edition-{copy}")));
                     let dir = match dir.and_then(|d| std::fs::create_dir_all(&d).map(|_| d)) {
@@ -134,42 +160,8 @@ impl App {
                         }
                     };
                     let local = dir.join(local::local_name(&e.name));
-                    let id = t.id;
-                    t.files.transfer = Some((format!("✎ {}", e.name), 0.0));
-                    t.files.current_download = Some(Pending::EditOpen(e.name.clone()));
-                    let (rp, lp) = (remote_path.clone(), local.clone());
-                    let sudo = sudo_for(t);
-                    return run_transfer(t, remote::download(r, remote_path, e.size, local, sudo), move |x| match x {
-                        Transfer::Finished(res) => Msg::EditReady(id, rp.clone(), lp.clone(), res.map(|_| ())),
-                        p => Msg::Transfer(id, p),
-                    });
+                    return add_job(t, Work::Edit { remote: remote_path, local, size: e.size });
                 }
-            }
-            Msg::EditReady(id, remote_path, local, res) => {
-                let editor = self.store.prefs.editor.clone();
-                let Some(i) = self.tab_index(id) else { return Task::none() };
-                let f = &mut self.tabs[i].files;
-                f.transfer = None;
-                f.current_download = None;
-                if let Err(e) = res {
-                    f.status = format!("Erreur : {e}");
-                    return next_upload(&mut self.tabs[i]);
-                }
-                let (stamp, base_md5) = (file_stamp(&local), remote::md5_file(&local).ok());
-                f.edits.push(RemoteEdit {
-                    remote_path,
-                    local: local.clone(),
-                    stamp,
-                    unsent: false,
-                    abandon: false,
-                    uploading: false,
-                    saves: 0,
-                    base_md5,
-                    sent_md5: None,
-                    conflict: None,
-                });
-                f.status = "Ouvert dans l'éditeur : chaque enregistrement est renvoyé sur la cible".into();
-                return Task::batch([Task::perform(open_in_editor(local, editor), Msg::EditOpened), next_upload(&mut self.tabs[i])]);
             }
             Msg::EditOpened(res) => {
                 if let Err(e) = res {

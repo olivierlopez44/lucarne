@@ -59,6 +59,7 @@ impl App {
             Ed::UseSudo(v) => s.use_sudo = v,
             Ed::Favorite(v) => s.favorite = v,
             Ed::FollowCd(v) => s.follow_cd = v,
+            Ed::OnConnect(v) => s.on_connect = v,
             Ed::Jump(v) => s.jump = v,
             Ed::Tunnel(ed) => {
                 // Vide : 0, à compléter ; autre chose qu'un port : ignoré.
@@ -117,6 +118,7 @@ impl App {
                 let mut tasks = vec![];
                 for t in self.tabs.iter_mut().filter(|t| !t.local && t.session.id == s.id) {
                     t.session.follow_cd = s.follow_cd;
+                    t.session.on_connect = s.on_connect.clone();
                     t.session.use_sudo = s.use_sudo;
                     if t.session.tunnels != s.tunnels {
                         t.session.tunnels = s.tunnels.clone();
@@ -145,11 +147,10 @@ impl App {
 /// Ce que fermer cet onglet ferait perdre.
 fn at_risk(tab: &Tab) -> Option<String> {
     let mut v = vec![];
-    if let Some((label, _)) = &tab.files.transfer {
-        v.push(format!("transfert en cours ({label})"));
-    }
-    if !tab.files.queue.is_empty() {
-        v.push(format!("{} envoi(s) en attente", tab.files.queue.len()));
+    let (running, waiting): (Vec<&Job>, Vec<&Job>) = tab.files.jobs.iter().partition(|j| j.run.is_some());
+    v.extend(running.iter().map(|j| format!("transfert en cours ({})", j.work.label())));
+    if !waiting.is_empty() {
+        v.push(format!("{} transfert(s) en attente", waiting.len()));
     }
     if !tab.files.upload_ask.is_empty() {
         v.push("envoi en attente de réponse".into());
@@ -429,6 +430,12 @@ impl App {
                     s.auth = AuthMethod::Key;
                 }
                 self.key_assist.result = Some(res);
+            }
+            Msg::ReopenTabs => {
+                let open: Vec<u64> = self.tabs.iter().map(|t| t.session.id).collect();
+                let ids = std::mem::take(&mut self.reopen).into_iter().filter(|id| !open.contains(id));
+                let tasks: Vec<Task<Msg>> = ids.map(|id| self.update(Msg::ConnectNew(id))).collect();
+                return Task::batch(tasks);
             }
             Msg::OpenGroup(g) => {
                 let ids: Vec<u64> = self.store.sorted().iter().filter(|s| s.group.trim() == g).map(|s| s.id).collect();

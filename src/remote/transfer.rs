@@ -162,6 +162,11 @@ fn file_name(p: &std::path::Path) -> Result<String, String> {
 /// fichiers. Reste sous la limite d'OpenSSH (`MaxSessions` = 10 canaux).
 pub const PARALLEL: usize = 4;
 
+/// Idem pour tous les transferts d'une connexion réunis : un gros lot laisse
+/// toujours une place aux autres. Avec le shell, les relevés et les canaux de
+/// service de trois transferts, on atteint au pire la limite de 10.
+pub(super) const STREAMS: usize = PARALLEL + 1;
+
 /// Intervalle minimal entre deux messages de progression vers l'interface.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
@@ -377,6 +382,7 @@ pub(super) struct Send {
 pub(super) async fn send_files(remote: &Remote, files: Vec<Send>, meter: &Meter, out: &Out) -> Result<usize, String> {
     let mut unverified = 0;
     let mut jobs = stream::iter(files.into_iter().map(|f| async move {
+        let _slot = remote.streams.acquire().await;
         send_file(remote, &f.local, &f.dest, meter).await.map(|(md5, check)| (f, md5, check))
     }))
     .buffer_unordered(PARALLEL);
@@ -622,8 +628,11 @@ async fn download_all(remote: &Remote, items: Vec<Fetch>, sudo: &Sudo, out: Out)
     let mut gone = 0;
     {
         let meter = &meter;
-        let mut jobs = stream::iter(files.into_iter().map(|(r, l, _, inner)| async move { (fetch(remote, &r, &l, sudo, meter).await, inner, r) }))
-            .buffer_unordered(PARALLEL);
+        let mut jobs = stream::iter(files.into_iter().map(|(r, l, _, inner)| async move {
+            let _slot = remote.streams.acquire().await;
+            (fetch(remote, &r, &l, sudo, meter).await, inner, r)
+        }))
+        .buffer_unordered(PARALLEL);
         // Première erreur : on arrête tout (les canaux en cours sont fermés).
         while let Some((there, inner, path)) = jobs.next().await {
             if !there? {

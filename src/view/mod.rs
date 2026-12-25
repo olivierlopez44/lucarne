@@ -15,13 +15,14 @@ mod update;
 mod vnc;
 
 use editor::view_editor;
+pub(crate) use files::{PITCH, ROW};
 use files::{local_menu, remote_menu, view_files, view_local};
 use monitor::{mon_bar, mon_detail};
 use prefs::{view_about, view_prefs};
 use ssh::view_ssh;
 use terminal::view_terminal;
 
-use crate::app::{App, COMPACT_WIDTH, Conn, Dnd, Ed, EditChoice, Files, Msg, Pane, Split, Tab};
+use crate::app::{App, COMPACT_WIDTH, Conn, Dnd, Ed, EditChoice, Files, Job, Msg, Pane, Pending, Split, Tab, Work};
 use lucarne::remote::{self, ConnectError, Entry, SortKey};
 use lucarne::session::{AuthMethod, Session};
 use crate::style::{self as st, ic, icon};
@@ -87,7 +88,7 @@ impl App {
             .height(Length::Fill)
             .into()
         } else {
-            empty_state()
+            self.empty_state()
         };
 
         let left: Element<Msg> = if layout.compact {
@@ -225,30 +226,44 @@ fn hint<'a>(content: impl Into<Element<'a, Msg>>, label: &'a str) -> Tooltip<'a,
         .gap(4)
 }
 
-fn empty_state<'a>() -> Element<'a, Msg> {
-    container(
-        column![
-            container(icon(ic::TERMINAL).size(22).color(st::c().accent)).padding(14).style(st::notice(st::c().accent)),
-            text("Aucune connexion").size(16).font(st::UI_SEMI),
-            text("Choisis une session dans la liste, ou crée-en une nouvelle.").size(13).color(st::c().muted),
-            row![
-                button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8))
-                    .style(st::primary)
-                    .padding([8, 14])
-                    .on_press(Msg::NewSession),
-                button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(13)].spacing(8))
-                    .style(st::outline)
-                    .padding([8, 14])
-                    .on_press(Msg::OpenLocalTerm),
+impl App {
+    fn empty_state(&self) -> Element<'_, Msg> {
+        // Sessions de la dernière fois, à rouvrir en un clic.
+        let names: Vec<String> = self.reopen.iter().filter_map(|id| self.store.sessions.iter().find(|s| s.id == *id)).map(|s| s.label()).collect();
+        let reopen = (!names.is_empty()).then(|| {
+            let label = if names.len() == 1 { "Rouvrir la session de la dernière fois".to_string() } else { format!("Rouvrir les {} sessions de la dernière fois", names.len()) };
+            column![
+                button(row![icon(ic::HISTORY).size(14), text(label).size(13)].spacing(8)).style(st::outline).padding([8, 14]).on_press(Msg::ReopenTabs),
+                container(text(names.join(", ")).size(11.5).color(st::c().faint)).max_width(420),
             ]
-            .spacing(8),
-        ]
-        .spacing(12)
-        .align_x(Alignment::Center),
-    )
-    .center(Length::Fill)
-    .style(st::bg(st::c().bg))
-    .into()
+            .spacing(6)
+            .align_x(Alignment::Center)
+        });
+        container(
+            column![
+                container(icon(ic::TERMINAL).size(22).color(st::c().accent)).padding(14).style(st::notice(st::c().accent)),
+                text("Aucune connexion").size(16).font(st::UI_SEMI),
+                text("Choisis une session dans la liste, ou crée-en une nouvelle.").size(13).color(st::c().muted),
+                row![
+                    button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8))
+                        .style(st::primary)
+                        .padding([8, 14])
+                        .on_press(Msg::NewSession),
+                    button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(13)].spacing(8))
+                        .style(st::outline)
+                        .padding([8, 14])
+                        .on_press(Msg::OpenLocalTerm),
+                ]
+                .spacing(8),
+            ]
+            .push(reopen)
+            .spacing(12)
+            .align_x(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .style(st::bg(st::c().bg))
+        .into()
+    }
 }
 
 /// Nom d'onglet ; si la même session est ouverte plusieurs fois : « Banc (2) ».

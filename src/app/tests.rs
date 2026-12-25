@@ -41,6 +41,27 @@ fn add_session(a: &mut App, auth: AuthMethod, key: &str) -> u64 {
     id
 }
 
+/// Ajoute à l'onglet un transfert donné pour commencé ; rend son numéro.
+fn running(f: &mut Files, work: Work) -> u64 {
+    let mut j = Job::new(work);
+    j.run = Some(transfers::Run::new(Task::<Msg>::none().abortable().1, false));
+    f.jobs.push(j);
+    f.jobs.last().unwrap().id
+}
+
+fn upload_of(dir: &str, paths: &[&str]) -> Work {
+    Work::Upload { dir: dir.into(), paths: paths.iter().map(PathBuf::from).collect() }
+}
+
+fn download_of(name: &str) -> Work {
+    Work::Download(vec![PendingDownload { name: name.into(), remote: format!("/opt/{name}"), local: format!("C:/x/{name}").into(), size: 3, is_dir: false }])
+}
+
+/// Transferts de l'onglet : libellé, et s'il est en cours.
+fn jobs(f: &Files) -> Vec<(String, bool)> {
+    f.jobs.iter().map(|j| (j.work.label(), j.run.is_some())).collect()
+}
+
 // ------------------------------------------------------------ sélection
 
 #[test]
@@ -237,29 +258,49 @@ fn panneaux_bornes() {
 
 // ------------------------------------------------------------ refus et sudo
 
-#[test]
-fn envoi_refuse_rejoue_toute_la_file() {
+#[tokio::test(flavor = "multi_thread")]
+async fn envoi_refuse_attend_la_reponse_puis_repart() {
     let mut a = app();
-    let id = add_session(&mut a, AuthMethod::Key, "k");
-    let _ = a.update(Msg::Connect(id));
+    let tab = on_target(&mut a).await;
+    let denied = || Transfer::Denied(Denied { dir: "/etc".into(), user: "admin".into(), owner: "root".into() });
     let f = &mut a.tabs[0].files;
-    f.current_upload = vec!["a".into()];
-    f.upload_dir = "/etc".into();
-    f.queue = VecDeque::from([("/etc".into(), PathBuf::from("b")), ("/tmp".into(), PathBuf::from("c"))]);
-    f.transfer = Some(("↑ a".into(), 0.3));
-    let tab = a.tabs[0].id;
-    let d = Denied { dir: "/etc".into(), user: "admin".into(), owner: "root".into() };
-    let _ = a.update(Msg::Transfer(tab, Transfer::Denied(d)));
+    let first = running(f, upload_of("/etc", &["a"]));
+    let second = running(f, upload_of("/etc", &["b"]));
+    f.jobs.push(Job::new(upload_of("/etc", &["c"])));
+    f.jobs.push(Job::new(upload_of("/tmp", &["d"])));
+    let _ = a.update(Msg::Transfer(tab, first, denied()));
+    let _ = a.update(Msg::Transfer(tab, second, denied()));
     let f = &a.tabs[0].files;
-    assert!(f.transfer.is_none() && f.queue.is_empty());
-    match &f.denied {
-        Some((d, Pending::Upload(p))) => {
-            assert_eq!((d.user.as_str(), d.owner.as_str()), ("admin", "root"));
-            let want = [("/etc", "a"), ("/etc", "b"), ("/tmp", "c")].map(|(d, p)| (d.to_string(), PathBuf::from(p)));
-            assert_eq!(p, &want, "chacun garde sa destination");
-        }
-        x => panic!("refus attendu, obtenu {:?}", x.as_ref().map(|x| &x.1)),
+    assert!(matches!(&f.denied, Some((d, Pending::Job(id))) if *id == first && d.owner == "root"), "une seule question");
+    assert!(jobs(f).iter().all(|(_, on)| !on) && f.jobs.len() == 4, "tous attendent la réponse : {:?}", jobs(f));
+
+    // Accepté : tout repart, dans l'ordre et trois à la fois.
+    let _ = a.update(Msg::SudoOnce);
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ a", true), ("↑ b", true), ("↑ c", true), ("↑ d", false)].map(|(l, on)| (l.to_string(), on)));
+
+    // Refusé : ce qui allait dans ce dossier est abandonné, le reste part.
+    a.tabs[0].sudo_now = false;
+    for j in &mut a.tabs[0].files.jobs {
+        j.run = None;
     }
+    let job = &mut a.tabs[0].files.jobs[0];
+    job.run = Some(transfers::Run::new(Task::<Msg>::none().abortable().1, false));
+    let _ = a.update(Msg::Transfer(tab, first, denied()));
+    let _ = a.update(Msg::DeniedCancel);
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ d".to_string(), true)]);
+}
+
+/// sudo accepté pendant qu'un autre transfert courait sans : lui aussi repart,
+/// sans reposer la question.
+#[tokio::test(flavor = "multi_thread")]
+async fn refus_apres_sudo_accepte_repart_tout_seul() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    let job = running(&mut a.tabs[0].files, upload_of("/etc", &["a"]));
+    a.tabs[0].sudo_now = true;
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Denied(Denied { dir: "/etc".into(), user: "u".into(), owner: "root".into() })));
+    assert!(a.tabs[0].files.denied.is_none());
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ a".to_string(), true)]);
 }
 
 #[test]
@@ -407,7 +448,8 @@ fn message_d_etat_devient_notification_sans_doublon() {
     let id = add_session(&mut a, AuthMethod::Key, "k");
     let _ = a.update(Msg::Connect(id));
     let tab = a.tabs[0].id;
-    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Err("disque plein".into()))));
+    let job = running(&mut a.tabs[0].files, upload_of("/opt", &["a"]));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Finished(Err("disque plein".into()))));
     assert_eq!(a.toasts.len(), 1);
     assert!(a.toasts[0].error && a.toasts[0].text.contains("disque plein"));
     let _ = a.update(Msg::Noop);
@@ -727,24 +769,24 @@ fn recuperer_des_dossiers_demande_avant_de_fusionner() {
 }
 
 #[test]
-fn debit_suivi_pendant_le_transfert_puis_efface() {
+fn debit_suivi_par_transfert() {
     let mut a = app();
     let id = add_session(&mut a, AuthMethod::Key, "k");
     let _ = a.update(Msg::Connect(id));
     let tab = a.tabs[0].id;
-    a.tabs[0].files.transfer = Some(("↓ projet/".into(), 0.0));
-    let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 1000, total: 4000 }));
+    let one = running(&mut a.tabs[0].files, download_of("projet"));
+    let two = running(&mut a.tabs[0].files, upload_of("/opt", &["b"]));
+    let _ = a.update(Msg::Transfer(tab, one, Transfer::Progress { done: 1000, total: 4000 }));
+    let _ = a.update(Msg::Transfer(tab, two, Transfer::Progress { done: 10, total: 100 }));
+    let progress = |a: &App| a.tabs[0].files.jobs.iter().map(|j| j.run.as_ref().unwrap().progress).collect::<Vec<_>>();
+    assert_eq!(progress(&a), [0.25, 0.1], "chacun le sien");
+    // Compteur qui recule (fichier repris à zéro) : accepté.
+    let _ = a.update(Msg::Transfer(tab, one, Transfer::Progress { done: 400, total: 4000 }));
+    assert_eq!(progress(&a), [0.1, 0.1]);
+    let _ = a.update(Msg::Transfer(tab, two, Transfer::Finished(Ok("b envoyé".into()))));
     let f = &a.tabs[0].files;
-    assert_eq!(f.transfer.as_ref().unwrap().1, 0.25);
-    assert_eq!(f.rate.as_ref().unwrap().label, "↓ projet/");
-    // Un autre transfert repart de zéro.
-    a.tabs[0].files.transfer = Some(("↑ b".into(), 0.0));
-    let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 10, total: 100 }));
-    assert_eq!(a.tabs[0].files.rate.as_ref().unwrap().label, "↑ b");
-    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("b envoyé".into()))));
-    let f = &a.tabs[0].files;
-    assert!(f.rate.is_none() && f.transfer.is_none());
     assert_eq!(f.status, "b envoyé", "trop court pour afficher une vitesse moyenne");
+    assert_eq!(jobs(f), [("↓ projet".to_string(), true)], "l'autre continue");
 }
 
 #[test]
@@ -782,8 +824,10 @@ fn vue_construite_dans_les_nouveaux_etats() {
     let id = add_session(&mut a, AuthMethod::Key, "k");
     let _ = a.update(Msg::Connect(id));
     let tab = a.tabs[1].id;
-    a.tabs[1].files.transfer = Some(("↓ un dossier au nom vraiment très très long/".into(), 0.0));
-    let _ = a.update(Msg::Transfer(tab, Transfer::Progress { done: 1, total: 10 }));
+    let job = running(&mut a.tabs[1].files, download_of("un dossier au nom vraiment très très long"));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Progress { done: 1, total: 10 }));
+    let _ = a.view();
+    a.tabs[1].files.jobs.push(Job::new(upload_of("/opt", &["C:/x/a", "C:/x/b"])));
     let _ = a.view();
     let _ = a.update(Msg::ToggleBroadcast);
     let _ = a.view();
@@ -800,23 +844,19 @@ fn envoi_par_lot_une_ligne_d_historique_par_fichier() {
     let _ = a.update(Msg::Connect(id));
     let tab = a.tabs[0].id;
     let f = &mut a.tabs[0].files;
-    f.transfer = Some(("↑ 2 éléments".into(), 0.5));
-    f.current_upload = vec!["C:/x/a.txt".into(), "C:/x/b.txt".into()];
-    f.upload_dir = "/opt/app".into();
     f.cwd = "/ailleurs".into(); // on a navigué pendant l'envoi
-    let _ = a.update(Msg::Transfer(tab, Transfer::Hashed("C:/x/a.txt".into(), "0123".into())));
-    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("2 fichiers envoyés".into()))));
+    let job = running(f, upload_of("/opt/app", &["C:/x/a.txt", "C:/x/b.txt"]));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Hashed("C:/x/a.txt".into(), "0123".into())));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Finished(Ok("2 fichiers envoyés".into()))));
     let find = |n: &str| a.history.iter().find(|h| h.name == n).expect(n);
     assert_eq!((find("a.txt").remote_path.as_str(), find("a.txt").md5.as_deref()), ("/opt/app/a.txt", Some("0123")));
     assert_eq!((find("b.txt").remote_path.as_str(), find("b.txt").md5.as_deref()), ("/opt/app/b.txt", None));
-    let f = &mut a.tabs[0].files;
-    assert!(f.transfer.is_none() && f.current_upload.is_empty() && f.hashes.is_empty());
+    assert!(a.tabs[0].files.jobs.is_empty());
 
     // Lot interrompu : ce qui est déjà en place n'est pas donné pour perdu.
-    f.transfer = Some(("↑ 2 éléments".into(), 0.5));
-    f.current_upload = vec!["C:/x/c.txt".into(), "C:/x/d.txt".into()];
-    f.hashes = vec![("C:/x/c.txt".into(), "4567".into())];
-    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Err("d.txt : No space left on device".into()))));
+    let job = running(&mut a.tabs[0].files, upload_of("/opt/app", &["C:/x/c.txt", "C:/x/d.txt"]));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Hashed("C:/x/c.txt".into(), "4567".into())));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Finished(Err("d.txt : No space left on device".into()))));
     let ok = |n: &str| a.history.iter().find(|h| h.name == n).expect(n).ok;
     assert_eq!((ok("c.txt"), ok("d.txt")), (true, false));
     assert!(a.tabs[0].files.status.ends_with("No space left on device · 1 envoyé(s) sur 2"), "{}", a.tabs[0].files.status);
@@ -963,7 +1003,7 @@ fn connected(a: &mut App) -> u64 {
 fn fermeture_avec_travail_en_cours_demande_confirmation() {
     let mut a = app();
     connected(&mut a);
-    a.tabs[0].files.transfer = Some(("↑ gros.bin".into(), 0.4));
+    running(&mut a.tabs[0].files, upload_of("/opt", &["gros.bin"]));
     let _ = a.update(Msg::CloseTab(0));
     assert_eq!((a.tabs.len(), a.closing), (1, Some(Closing::Tab(a.tabs[0].id))));
     assert!(a.closing_risks()[0].contains("gros.bin"));
@@ -988,28 +1028,78 @@ fn conflit_non_regle_signale_a_la_fermeture() {
     assert!(a.closing_risks()[0].contains("config.ini"));
 }
 
-#[test]
-fn annuler_un_transfert_vide_la_file() {
+#[tokio::test(flavor = "multi_thread")]
+async fn annuler_un_transfert_laisse_les_autres() {
     let mut a = app();
-    connected(&mut a);
+    on_target(&mut a).await;
     let f = &mut a.tabs[0].files;
-    f.transfer = Some(("↑ a".into(), 0.2));
-    f.current_upload = vec!["a".into()];
-    f.queue = VecDeque::from([("/tmp".into(), PathBuf::from("b"))]);
+    let one = running(f, upload_of("/tmp", &["a"]));
+    running(f, upload_of("/tmp", &["b"]));
+    running(f, upload_of("/tmp", &["c"]));
+    f.jobs.push(Job::new(upload_of("/tmp", &["d"])));
+    f.jobs.push(Job::new(upload_of("/tmp", &["e"])));
+    let last = f.jobs[4].id;
     let _ = a.view();
-    let _ = a.update(Msg::TransferCancel);
-    let f = &a.tabs[0].files;
-    assert!(f.transfer.is_none() && f.queue.is_empty() && f.current_upload.is_empty());
+    let _ = a.update(Msg::TransferCancel(Some(last)));
+    assert!(a.history.is_empty(), "jamais commencé : rien à noter");
+    let _ = a.update(Msg::TransferCancel(Some(one)));
+    assert_eq!(jobs(&a.tabs[0].files), ["↑ b", "↑ c", "↑ d"].map(|l| (l.to_string(), true)), "le suivant prend la place");
+    let _ = a.update(Msg::TransferCancel(None));
+    assert!(a.tabs[0].files.jobs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transferts_en_parallele_sauf_sur_le_meme_fichier() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    a.tabs[0].files.cwd = "/opt".into();
+    let picked = |a: &mut App, p: &str| drop(a.update(Msg::UploadPicked(Some(tab), vec![p.into()])));
+    picked(&mut a, "C:/x/a");
+    picked(&mut a, "C:/x/b");
+    picked(&mut a, "C:/y/a"); // même destination que le premier : après lui
+    let _ = a.update(Msg::DownloadToDir(tab, vec![PendingDownload { name: "d".into(), remote: "/var/d".into(), local: "C:/absent/d".into(), size: 1, is_dir: false }]));
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ a", true), ("↑ b", true), ("↑ a", false), ("↓ d", true)].map(|(l, on)| (l.to_string(), on)));
+    let first = a.tabs[0].files.jobs[0].id;
+    let _ = a.update(Msg::Transfer(tab, first, Transfer::Finished(Ok("ok".into()))));
+    assert!(jobs(&a.tabs[0].files).iter().all(|(_, on)| *on));
+
+    // Dossier et fichier qu'il contient, dans les deux sens ; noms voisins.
+    let _ = a.update(Msg::TransferCancel(None));
+    let alone = |x: Work, y: Work| {
+        let mut b = app();
+        std::mem::swap(&mut b, &mut a);
+        b.tabs[0].files.jobs = vec![Job::new(x), Job::new(y)];
+        let _ = b.update(Msg::StartJobs(tab));
+        let second = b.tabs[0].files.jobs[1].run.is_some();
+        a = b;
+        !second
+    };
+    let mut alone = alone;
+    assert!(alone(upload_of("/opt", &["C:/x/projet"]), upload_of("/opt/projet", &["C:/y/c"])));
+    assert!(alone(upload_of("/opt/projet", &["C:/y/c"]), upload_of("/opt", &["C:/x/projet"])));
+    assert!(alone(download_of("a"), upload_of("/tmp", &["C:/x/a"])), "fichier du PC pas encore arrivé");
+    assert!(!alone(upload_of("/opt", &["C:/x/projet"]), upload_of("/opt/projet2", &["C:/y/c"])));
+}
+
+/// Plusieurs fichiers lâchés depuis l'Explorateur arrivent un par un.
+#[tokio::test(flavor = "multi_thread")]
+async fn fichiers_laches_reunis_en_un_lot() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    for p in ["C:/x/a", "C:/x/b", "C:/x/c", "C:/y/a"] {
+        let _ = a.update(Msg::FileDropped(p.into()));
+    }
+    let _ = a.update(Msg::StartJobs(tab));
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ 3 éléments".to_string(), true), ("↑ a".to_string(), false)]);
 }
 
 /// Annulé ou coupé : l'historique garde ce qui est passé et ce qui ne l'est pas.
 #[tokio::test]
 async fn transfert_annule_ou_coupe_garde_son_historique() {
-    let upload = |f: &mut Files| {
-        f.transfer = Some(("↑ 2 éléments".into(), 0.5));
-        f.upload_dir = "/opt".into();
-        f.current_upload = vec!["C:/x/a".into(), "C:/x/b".into()];
-        f.hashes = vec![("C:/x/a".into(), "0123".into())];
+    let upload = |a: &mut App| {
+        let job = running(&mut a.tabs[0].files, upload_of("/opt", &["C:/x/a", "C:/x/b"]));
+        let _ = a.update(Msg::Transfer(a.tabs[0].id, job, Transfer::Hashed("C:/x/a".into(), "0123".into())));
+        job
     };
     let lines = |a: &App| {
         let mut v: Vec<_> = a.history.iter().map(|h| (h.name.clone(), h.ok, h.detail.clone())).collect();
@@ -1020,36 +1110,40 @@ async fn transfert_annule_ou_coupe_garde_son_historique() {
     let sent = || line("a", true, "envoyé avant l'arrêt du lot");
 
     let mut a = app();
-    connected(&mut a);
-    upload(&mut a.tabs[0].files);
-    let _ = a.update(Msg::TransferCancel);
+    let tab = connected(&mut a);
+    let job = upload(&mut a);
+    let _ = a.update(Msg::TransferCancel(Some(job)));
     assert_eq!(lines(&a), [sent(), line("b", false, "annulé avant la fin du transfert")]);
-    let _ = a.update(Msg::TransferCancel);
+    let _ = a.update(Msg::TransferCancel(Some(job)));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Finished(Ok("trop tard".into()))));
     assert_eq!(a.history.len(), 2, "rien de plus à noter");
 
     // Récupération.
     a.history.clear();
-    let f = &mut a.tabs[0].files;
-    f.transfer = Some(("↓ c".into(), 0.5));
-    f.current_download = Some(Pending::Download(vec![PendingDownload { name: "c".into(), remote: "/opt/c".into(), local: "C:/x/c".into(), size: 3, is_dir: false }]));
-    let _ = a.update(Msg::TransferCancel);
+    running(&mut a.tabs[0].files, download_of("c"));
+    let _ = a.update(Msg::TransferCancel(None));
     assert_eq!(lines(&a), [line("c", false, "annulé avant la fin du transfert")]);
 
     // Avec sudo, tout attendait dans /tmp : rien n'est arrivé.
     a.history.clear();
-    a.tabs[0].session.use_sudo = true;
-    upload(&mut a.tabs[0].files);
-    let _ = a.update(Msg::TransferCancel);
+    upload(&mut a);
+    a.tabs[0].files.jobs[0].run = Some(transfers::Run::new(Task::<Msg>::none().abortable().1, true));
+    let job = a.tabs[0].files.jobs[0].id;
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Hashed("C:/x/a".into(), "0123".into())));
+    let _ = a.update(Msg::TransferCancel(None));
     assert!(a.history.len() == 2 && a.history.iter().all(|h| !h.ok));
-    a.tabs[0].session.use_sudo = false;
 
-    // Coupure.
+    // Coupure : seul celui qui attend une réponse est gardé.
     a.history.clear();
     a.tabs[0].files.conn = Conn::Ready(testutil::fake_target().await.0);
-    upload(&mut a.tabs[0].files);
+    upload(&mut a);
+    let asked = Job::new(upload_of("/etc", &["d"]));
+    a.tabs[0].files.denied = Some((Denied { dir: "/etc".into(), user: "u".into(), owner: "root".into() }, Pending::Job(asked.id)));
+    a.tabs[0].files.jobs.extend([asked, Job::new(upload_of("/opt", &["e"]))]);
     let cut = mark_lost(&mut a.tabs[0], "coupure");
     a.record(cut);
     assert_eq!(lines(&a), [sent(), line("b", false, "coupé avant la fin du transfert")]);
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ d".to_string(), false)]);
     assert!(mark_lost(&mut a.tabs[0], "coupure").is_empty());
 }
 
@@ -1112,7 +1206,7 @@ fn session_serie_de_la_fiche_a_l_onglet() {
     let _ = a.update(Msg::Editor(Ed::Save));
     assert_eq!(a.tabs[0].session.serial.as_ref().unwrap().baud, 9600);
     let _ = a.update(Msg::FileDropped("x".into()));
-    assert!(a.tabs[0].files.queue.is_empty(), "rien à envoyer par là");
+    assert!(a.tabs[0].files.jobs.is_empty(), "rien à envoyer par là");
     let _ = a.update(Msg::CloseTab(0));
     assert!(a.tabs.is_empty());
 }
@@ -1264,7 +1358,7 @@ fn vnc_dialogue_de_fermeture_garde_le_clavier() {
     let tab = vnc_tab(&mut a);
     let _input = vnc_open(&mut a, tab);
     connected(&mut a);
-    a.tabs[1].files.transfer = Some(("↑ gros.bin".into(), 0.4));
+    running(&mut a.tabs[1].files, upload_of("/opt", &["gros.bin"]));
     let _ = a.update(Msg::SelectTab(0));
     a.tabs[0].vnc.as_mut().unwrap().focused = true;
     let _ = a.update(Msg::CloseWindow);
@@ -1478,7 +1572,7 @@ fn mise_a_jour_bandeau_et_redemarrage() {
 
     let id = add_session(&mut a, AuthMethod::Password, "");
     let _ = a.update(Msg::Connect(id));
-    a.tabs[0].files.transfer = Some(("gros.bin".into(), 0.5));
+    running(&mut a.tabs[0].files, upload_of("/opt", &["gros.bin"]));
     let exe = std::env::temp_dir().join("lucarne-absent").join("lucarne");
     let _ = a.update(Msg::UpdateDone(Ok(update::Outcome::Installed { version: "9.0.0".into(), exe })));
     let _ = a.view();
@@ -1568,24 +1662,27 @@ fn synchronisation_affichee_puis_annulee() {
     let _ = a.view();
 
     // Un autre transfert annulé ne fait pas perdre la comparaison affichée.
-    a.tabs[0].files.transfer = Some(("↓ x".into(), 0.1));
-    let _ = a.update(Msg::TransferCancel);
+    running(&mut a.tabs[0].files, download_of("x"));
+    let _ = a.update(Msg::TransferCancel(None));
     assert!(a.tabs[0].files.sync.is_some());
     let _ = a.update(Msg::SyncCancel);
     assert!(a.tabs[0].files.sync.is_none());
 
     // Terminée : une ligne d'historique pour le dossier.
-    a.tabs[0].files.sync = Some(Sync::Sending(plan.clone()));
-    a.tabs[0].files.transfer = Some(("↑ 2 fichier(s)".into(), 0.9));
-    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("Dossier synchronisé".into()))));
-    assert!(a.tabs[0].files.sync.is_none());
+    let job = running(&mut a.tabs[0].files, Work::Sync(plan.clone()));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Finished(Ok("Dossier synchronisé".into()))));
+    assert!(a.tabs[0].files.jobs.is_empty());
     assert_eq!((a.history[0].kind.as_str(), a.history[0].remote_path.as_str(), a.history[0].size), ("synchronisation", "/opt", 6));
 
     // Refusée pendant l'envoi : reprise proposée via sudo.
-    a.tabs[0].files.sync = Some(Sync::Sending(plan));
+    let job = running(&mut a.tabs[0].files, Work::Sync(plan));
     let d = Denied { dir: "/opt".into(), user: "admin".into(), owner: "root".into() };
-    let _ = a.update(Msg::Transfer(tab, Transfer::Denied(d)));
-    assert!(matches!(a.tabs[0].files.denied, Some((_, Pending::Sync(true)))));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Denied(d)));
+    assert!(matches!(a.tabs[0].files.denied, Some((_, Pending::Job(id))) if id == job));
+    let _ = a.view();
+    assert_eq!(jobs(&a.tabs[0].files), [("↑ 2 fichier(s)".to_string(), false)]);
+    let _ = a.update(Msg::DeniedCancel);
+    assert!(a.tabs[0].files.jobs.is_empty());
 
     a.tabs[0].files.sync = comparing();
     let _ = a.update(Msg::SyncReady(tab, Ok(Default::default())));
@@ -1608,19 +1705,15 @@ fn escape(a: &mut App, captured: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn fichier_depose_pendant_une_recuperation_part_ensuite() {
+async fn fichier_depose_pendant_une_recuperation_part_aussitot() {
     let mut a = app();
     let tab = on_target(&mut a).await;
     a.tabs[0].files.cwd = "/tmp".into();
-    a.tabs[0].files.transfer = Some(("↓ gros.bin".into(), 0.5));
-    a.tabs[0].files.current_download = Some(Pending::Download(vec![]));
+    running(&mut a.tabs[0].files, download_of("gros.bin"));
     let _ = a.update(Msg::UploadPicked(Some(tab), vec!["C:/x/a.txt".into()]));
-    assert_eq!(a.tabs[0].files.queue.len(), 1);
-    assert!(a.closing_risks()[0].contains("1 envoi(s) en attente"), "{:?}", a.closing_risks());
-    let _ = a.update(Msg::Transfer(tab, Transfer::Finished(Ok("gros.bin récupéré".into()))));
-    let f = &a.tabs[0].files;
-    assert!(f.queue.is_empty());
-    assert_eq!(f.transfer.as_ref().unwrap().0, "↑ a.txt");
+    assert_eq!(jobs(&a.tabs[0].files), [("↓ gros.bin".to_string(), true), ("↑ a.txt".to_string(), true)]);
+    a.tabs[0].files.jobs[1].run = None;
+    assert!(a.closing_risks()[0].contains("1 transfert(s) en attente"), "{:?}", a.closing_risks());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1699,10 +1792,10 @@ async fn fichiers_choisis_pour_un_onglet_vont_dans_cet_onglet() {
     // Choix commencé dans l'onglet 0, terminé alors que l'onglet 1 est affiché.
     assert_eq!(a.active, Some(1));
     let _ = a.update(Msg::UploadPicked(Some(first), vec!["C:/x/a.txt".into()]));
-    assert_eq!((a.tabs[0].files.upload_ask.len(), a.tabs[1].files.queue.len()), (1, 0));
+    assert_eq!((a.tabs[0].files.upload_ask.len(), a.tabs[1].files.jobs.len()), (1, 0));
     // Onglet fermé entre-temps : rien ne part ailleurs.
     let _ = a.update(Msg::UploadPicked(Some(9999), vec!["C:/x/b.txt".into()]));
-    assert_eq!((a.tabs[0].files.queue.len(), a.tabs[1].files.queue.len()), (0, 0));
+    assert_eq!((a.tabs[0].files.jobs.len(), a.tabs[1].files.jobs.len()), (0, 0));
 }
 
 #[test]
@@ -1754,7 +1847,7 @@ fn echap_ferme_une_seule_chose_a_la_fois() {
     let mut a = app();
     let tab = connected(&mut a);
     // Le dialogue de fermeture d'abord, même par-dessus une fiche ; il garde le clavier.
-    a.tabs[0].files.transfer = Some(("↑ gros.bin".into(), 0.4));
+    running(&mut a.tabs[0].files, upload_of("/opt", &["gros.bin"]));
     let _ = a.update(Msg::NewSession);
     let _ = a.update(Msg::CloseTab(0));
     assert_eq!(a.closing, Some(Closing::Tab(tab)));
@@ -1876,12 +1969,134 @@ fn recuperer_deux_noms_qui_ne_different_que_par_la_casse() {
 async fn glisser_un_fichier_illisible_vers_l_explorateur() {
     let mut a = app();
     let tab = on_target(&mut a).await;
+    let Work::Download(items) = download_of("secret") else { unreachable!() };
     let f = &mut a.tabs[0].files;
-    f.drag_out = Some(DragOut { count: 1, released: false });
-    f.transfer = Some(("⇢ 1 élément(s)".into(), 0.0));
-    f.queue = VecDeque::from([("/tmp".into(), PathBuf::from("C:/x/a.txt"))]);
-    let _ = a.update(Msg::Transfer(tab, Transfer::Denied(Denied { dir: "/etc".into(), user: "u".into(), owner: "root".into() })));
+    let job = running(f, Work::DragOut { items, released: false });
+    let _ = a.update(Msg::MouseUp);
+    assert!(matches!(a.tabs[0].files.jobs[0].work, Work::DragOut { released: true, .. }));
+    let _ = a.update(Msg::Transfer(tab, job, Transfer::Denied(Denied { dir: "/etc".into(), user: "u".into(), owner: "root".into() })));
     let f = &a.tabs[0].files;
-    assert!(f.status.contains("lecture refusée") && f.denied.is_none(), "{}", f.status);
-    assert_eq!(f.transfer.as_ref().unwrap().0, "↑ a.txt", "l'envoi en attente part, il n'est pas donné pour refusé");
+    assert!(f.status.contains("lecture refusée") && f.denied.is_none() && f.jobs.is_empty(), "{}", f.status);
+}
+
+// ------------------------------------------------------------ filtre, clavier, réouverture, commande
+
+#[test]
+fn filtre_de_la_liste() {
+    let mut a = app();
+    let tab = connected(&mut a);
+    a.tabs[0].files.cwd = "/etc".into();
+    a.tabs[0].files.entries = entries(&["Hosts", "passwd", "ssh", "sshd_config"]);
+    a.tabs[0].files.selected = vec!["passwd".into(), "ssh".into()];
+    let _ = a.update(Msg::Filter(Pane::Remote, "SSH".into()));
+    let _ = a.view();
+    assert_eq!(a.tabs[0].files.selected, ["ssh"], "un fichier caché n'est plus choisi");
+    let _ = a.on_shortcut(Shortcut::SelectAll);
+    assert_eq!(a.tabs[0].files.selected, ["ssh", "sshd_config"], "Ctrl+A : seulement ce qu'on voit");
+    // Relu sur place (transfert fini) : filtre et sélection restent.
+    let n = a.tabs[0].files.listing.start();
+    let _ = a.update(Msg::Listed(tab, n, Ok(("/etc".into(), entries(&["ssh", "neuf"])))));
+    assert_eq!((a.tabs[0].files.selected.as_slice(), a.tabs[0].files.filter[0].as_str()), (&["ssh".to_string()][..], "SSH"));
+    // Une question en attente passe avant : Échap y répond d'abord.
+    let _ = a.update(Msg::DeleteAsk);
+    escape(&mut a, false);
+    assert!(!a.tabs[0].files.confirm_delete && !a.tabs[0].files.filter[0].is_empty());
+    escape(&mut a, false);
+    assert!(a.tabs[0].files.filter[0].is_empty(), "Échap montre tout");
+    // Plage avec Maj : les lignes cachées n'en font pas partie.
+    a.tabs[0].files.entries = entries(&["a.log", "b.txt", "c.log"]);
+    let _ = a.update(Msg::Filter(Pane::Remote, "log".into()));
+    let _ = a.update(Msg::RowPress(Pane::Remote, "a.log".into()));
+    let _ = a.update(Msg::Modifiers(Modifiers::SHIFT));
+    let _ = a.update(Msg::RowPress(Pane::Remote, "c.log".into()));
+    assert_eq!(a.tabs[0].files.selected, ["a.log", "c.log"]);
+    // Autre dossier : plus de filtre.
+    let n = a.tabs[0].files.listing.start();
+    let _ = a.update(Msg::Listed(tab, n, Ok(("/var".into(), entries(&["lib"])))));
+    assert!(a.tabs[0].files.filter[0].is_empty() && a.tabs[0].files.selected.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fichiers_au_clavier() {
+    let mut a = app();
+    let tab = on_target(&mut a).await;
+    let press = |a: &mut App, k: Named| drop(a.update(Msg::Key(Key::Named(k), Modifiers::empty(), false)));
+    let f = &mut a.tabs[0].files;
+    f.cwd = "/etc".into();
+    f.entries = entries(&["a", "b", "ssh"]);
+    f.entries[2].is_dir = true;
+    let sel = |a: &App| a.tabs[0].files.selected.join(",");
+    press(&mut a, Named::ArrowDown);
+    assert_eq!(sel(&a), "a");
+    press(&mut a, Named::ArrowUp);
+    assert_eq!(sel(&a), "a", "déjà en haut");
+    for _ in 0..5 {
+        press(&mut a, Named::ArrowDown);
+    }
+    assert_eq!(sel(&a), "ssh", "s'arrête en bas");
+
+    // Une question porte sur la sélection : les touches n'y changent rien.
+    let _ = a.update(Msg::DeleteAsk);
+    press(&mut a, Named::ArrowUp);
+    press(&mut a, Named::Enter);
+    assert_eq!(sel(&a), "ssh");
+    assert!(!a.tabs[0].files.listing.pending());
+    let _ = a.update(Msg::CancelInline);
+
+    press(&mut a, Named::Enter);
+    assert!(a.tabs[0].files.listing.pending(), "dossier ouvert");
+    let n = a.tabs[0].files.listing.start();
+    let _ = a.update(Msg::Listed(tab, n, Ok(("/etc/ssh".into(), entries(&["cles"])))));
+    assert_eq!(sel(&a), "");
+    press(&mut a, Named::Enter);
+    assert!(!a.tabs[0].files.listing.pending() && a.tabs[0].files.jobs.is_empty(), "deuxième Entrée : rien n'est choisi");
+    press(&mut a, Named::Backspace);
+    assert!(a.tabs[0].files.listing.pending(), "dossier parent");
+    let n = a.tabs[0].files.listing.start();
+    let _ = a.update(Msg::Listed(tab, n, Ok(("/etc".into(), entries(&["a", "b", "ssh"])))));
+    assert_eq!(sel(&a), "ssh", "on revient sur le dossier quitté");
+    // Le terminal ou un champ a pris la touche : rien.
+    let _ = a.update(Msg::Key(Key::Named(Named::ArrowUp), Modifiers::empty(), true));
+    assert_eq!(sel(&a), "ssh");
+}
+
+#[test]
+fn onglets_retenus_puis_rouverts() {
+    let mut a = app();
+    connected(&mut a);
+    connected(&mut a);
+    let ids: Vec<u64> = a.store.sessions.iter().map(|s| s.id).collect();
+    let _ = a.update(Msg::OpenLocalTerm);
+    assert_eq!(a.store.layout.open_tabs, ids, "sans le terminal local");
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!(a.store.layout.open_tabs, [ids[1]]);
+
+    // Démarrage suivant ; une des sessions a été supprimée.
+    let mut store = std::mem::take(&mut a.store);
+    store.layout.open_tabs = vec![ids[0], 42, ids[1], ids[1]];
+    let mut a = App::with_store(store);
+    assert_eq!(a.reopen, [ids[0], ids[1], ids[1]]);
+    let _ = a.view();
+    assert!(a.tabs.is_empty(), "rien ne s'ouvre sans demander");
+    let _ = a.update(Msg::ReopenTabs);
+    assert_eq!(a.tabs.iter().map(|t| t.session.id).collect::<Vec<_>>(), [ids[0], ids[1], ids[1]]);
+    assert!(a.reopen.is_empty());
+}
+
+#[test]
+fn commande_a_chaque_connexion() {
+    let mut a = app();
+    let id = add_session(&mut a, AuthMethod::Password, "");
+    let _ = a.update(Msg::EditSession(id));
+    let _ = a.view();
+    let _ = a.update(Msg::Editor(Ed::OnConnect(" cd /opt && ls ".into())));
+    let _ = a.update(Msg::Editor(Ed::Save));
+    let _ = a.update(Msg::Connect(id));
+    for _ in 0..2 {
+        let (input, mut typed) = tokio::sync::mpsc::unbounded_channel();
+        let (_shell, output) = tokio::sync::mpsc::unbounded_channel();
+        let _ = a.update(Msg::ShellOpened(a.tabs[0].id, Ok(ShellIo(Arc::new(Mutex::new(Some((input, output))))))));
+        let sent = std::iter::from_fn(|| typed.try_recv().ok()).find_map(|x| if let RemoteInput::Data(b) = x { Some(b) } else { None });
+        assert_eq!(sent.as_deref(), Some(&b"cd /opt && ls\r"[..]), "une fois par shell, reconnexion comprise");
+    }
 }

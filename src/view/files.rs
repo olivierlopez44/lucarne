@@ -52,7 +52,7 @@ pub(super) fn view_files<'a>(
         Conn::Ready(_) => view_browser(f, hovering, dragging_from, hover_pane, layout, show_date, scroll),
         Conn::Lost { .. } => column![
             text("La liste reviendra à la reconnexion.").size(12.5).color(st::c().muted),
-            container(file_list(Pane::Remote, &f.entries, &f.selected, f.hovered.as_deref(), (layout.remote_sort, layout.remote_desc), show_date, "", scroll)).height(Length::Fill),
+            container(file_list(Pane::Remote, f.shown(Pane::Remote), &f.selected, f.hovered.as_deref(), (layout.remote_sort, layout.remote_desc), show_date, "", scroll)).height(Length::Fill),
         ]
         .spacing(10)
         .into(),
@@ -66,28 +66,8 @@ pub(super) fn view_files<'a>(
 
     let mut col = column![header, body].spacing(14);
 
-    if let Some((label, p)) = &f.transfer {
-        let more = if f.queue.is_empty() { String::new() } else { format!("  +{} en attente", f.queue.len()) };
-        // Vitesse (moyenne glissante) et temps restant.
-        let rate = f.rate.as_ref().filter(|r| r.label == *label);
-        let speed = rate.and_then(|r| r.speed()).map(|v| format!(" · {}", lucarne::rate::fmt_speed(v))).unwrap_or_default();
-        let eta = rate.and_then(|r| r.eta()).filter(|d| d.as_secs() >= 2).map(|d| format!(" · reste {}", lucarne::rate::fmt_eta(d))).unwrap_or_default();
-        col = col.push(
-            column![
-                row![
-                    text(crate::fit::end(label, crate::fit::Face::Ui, 12.0, 150.0)).size(12).wrapping(Wrapping::None).width(Length::Fill),
-                    text(format!("{:.0} %{speed}{eta}{more}", p * 100.0)).size(11.5).font(st::MONO).color(st::c().muted).wrapping(Wrapping::None),
-                    hint(
-                        button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::TransferCancel),
-                        "Annuler le transfert et ce qui attend",
-                    ),
-                ]
-                .align_y(Alignment::Center)
-                .spacing(8),
-                progress_bar(0.0..=1.0, *p).girth(3).style(st::progress),
-            ]
-            .spacing(6),
-        );
+    if !f.jobs.is_empty() {
+        col = col.push(jobs_box(&f.jobs));
     }
 
     if !f.upload_ask.is_empty() {
@@ -156,7 +136,7 @@ fn tunnels(tab: &Tab) -> Element<'_, Msg> {
 }
 
 /// Synchronisation : comparaison en cours, ou ce qui va partir.
-fn sync_box(s: &crate::app::Sync, width: f32) -> Option<Element<'_, Msg>> {
+fn sync_box(s: &crate::app::Sync, width: f32) -> Element<'_, Msg> {
     use crate::app::Sync;
     let cancel = || button(text("Annuler").size(12)).style(st::outline).padding([5, 12]).on_press(Msg::SyncCancel);
     let path = |s: String| {
@@ -164,7 +144,6 @@ fn sync_box(s: &crate::app::Sync, width: f32) -> Option<Element<'_, Msg>> {
         text(s).size(11).font(st::MONO).color(st::c().muted).wrapping(Wrapping::None)
     };
     let body: Element<Msg> = match s {
-        Sync::Sending(_) => return None,
         Sync::Comparing(_) => row![text("Comparaison avec la cible…").size(12.5).width(Length::Fill), cancel()].align_y(Alignment::Center).into(),
         Sync::Ready(p) => {
             const SHOWN: usize = 200;
@@ -210,7 +189,7 @@ fn sync_box(s: &crate::app::Sync, width: f32) -> Option<Element<'_, Msg>> {
             .into()
         }
     };
-    Some(container(body).padding(10).width(Length::Fill).style(st::notice(st::c().accent)).into())
+    container(body).padding(10).width(Length::Fill).style(st::notice(st::c().accent)).into()
 }
 
 /// Séparateur horizontal déplaçable (entre la cible et le PC).
@@ -263,7 +242,7 @@ pub(super) fn view_local<'a>(
     let header = row![
         icon(ic::LAPTOP).size(13).color(st::c().muted),
         st::caption("Ce PC"),
-        Space::new().width(Length::Fill),
+        if show_date { filter_input(f, Pane::Local) } else { Space::new().width(Length::Fill).into() },
         if n_sel > 0 {
             Element::from(
                 button(
@@ -281,14 +260,14 @@ pub(super) fn view_local<'a>(
     ]
     .push(connected.then(|| {
         hint(
-            button(icon(ic::FOLDER_SYNC).size(14)).style(st::ghost).padding(4).on_press_maybe((f.sync.is_none() && f.transfer.is_none()).then_some(Msg::SyncCompare)),
+            button(icon(ic::FOLDER_SYNC).size(14)).style(st::ghost).padding(4).on_press_maybe((f.sync.is_none() && f.jobs.is_empty()).then_some(Msg::SyncCompare)),
             "Synchroniser : comparer ce dossier à celui de la cible, puis envoyer les différences",
         )
     }))
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let mut col = column![header, path_bar].spacing(8);
+    let mut col = column![header, path_bar].push((!show_date).then(|| filter_input(f, Pane::Local))).spacing(8);
 
     if let Some(o) = &f.overwrite {
         let msg = match o.conflicts.as_slice() {
@@ -321,7 +300,7 @@ pub(super) fn view_local<'a>(
         );
     }
 
-    if let Some(b) = f.sync.as_ref().and_then(|s| sync_box(s, layout.files_width - 52.0)) {
+    if let Some(b) = f.sync.as_ref().map(|s| sync_box(s, layout.files_width - 52.0)) {
         col = col.push(b);
         // Le résultat prend la place de la liste : le panneau est souvent court.
         if matches!(f.sync, Some(crate::app::Sync::Ready(_))) {
@@ -333,12 +312,12 @@ pub(super) fn view_local<'a>(
     let list = mouse_area(
         container(file_list(
             Pane::Local,
-            &f.local_entries,
+            f.shown(Pane::Local),
             &f.local_selected,
             f.local_hovered.as_deref(),
             (layout.local_sort, layout.local_desc),
             show_date,
-            if f.local_listing.pending() { "Chargement…" } else { "Dossier vide" },
+            if f.local_listing.pending() { "Chargement…" } else if f.local_entries.is_empty() { "Dossier vide" } else { NO_MATCH },
             scroll,
         ))
         .padding(2)
@@ -468,6 +447,76 @@ fn refresh<'a>(l: &crate::app::Listing, msg: Msg) -> Element<'a, Msg> {
     hint(button(icon(ic::REFRESH).size(13)).style(st::ghost).padding(5).on_press(msg), "Actualiser (F5)").into()
 }
 
+/// Ne garde dans la liste que les noms qui contiennent ce texte.
+fn filter_input(f: &Files, pane: Pane) -> Element<'_, Msg> {
+    let q = &f.filter[pane as usize];
+    container(
+        row![
+            icon(ic::SEARCH).size(12).color(if q.is_empty() { st::c().faint } else { st::c().accent }),
+            text_input("Filtrer", q)
+                .on_input(move |v| Msg::Filter(pane, v))
+                .on_submit(Msg::FilterOpen(pane))
+                .size(12)
+                .padding([4, 0])
+                .style(st::input_bare),
+        ]
+        .push((!q.is_empty()).then(|| hint(button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::Filter(pane, String::new())), "Tout afficher")))
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 7])
+    .width(Length::Fill)
+    .style(st::field_box)
+    .into()
+}
+
+const NO_MATCH: &str = "Aucun nom ne contient le texte du filtre";
+
+/// Transferts en cours et en attente.
+fn jobs_box<'a>(jobs: &[Job]) -> Element<'a, Msg> {
+    let line = |j: &Job| -> Element<'a, Msg> {
+        let state = match &j.run {
+            Some(r) => {
+                // Vitesse (moyenne glissante) et temps restant.
+                let speed = r.rate.speed().map(|v| format!(" · {}", lucarne::rate::fmt_speed(v))).unwrap_or_default();
+                let eta = r.rate.eta().filter(|d| d.as_secs() >= 2).map(|d| format!(" · reste {}", lucarne::rate::fmt_eta(d))).unwrap_or_default();
+                format!("{:.0} %{speed}{eta}", r.progress * 100.0)
+            }
+            None => "en attente".into(),
+        };
+        column![
+            row![
+                text(crate::fit::end(&j.work.label(), crate::fit::Face::Ui, 12.0, 150.0)).size(12).wrapping(Wrapping::None).width(Length::Fill),
+                text(state).size(11.5).font(st::MONO).color(st::c().muted).wrapping(Wrapping::None),
+                hint(
+                    button(icon(ic::X).size(11)).style(st::ghost).padding(3).on_press(Msg::TransferCancel(Some(j.id))),
+                    if j.run.is_some() { "Annuler ce transfert" } else { "Retirer de la liste" },
+                ),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        ]
+        .push(j.run.as_ref().map(|r| progress_bar(0.0..=1.0, r.progress).girth(3).style(st::progress)))
+        .spacing(6)
+        .into()
+    };
+    let lines = column(jobs.iter().map(line)).spacing(8);
+    if jobs.len() == 1 {
+        return lines.into();
+    }
+    column![
+        row![
+            st::caption(&format!("Transferts ({})", jobs.len())),
+            Space::new().width(Length::Fill),
+            button(text("Tout annuler").size(11.5)).style(st::ghost).padding([2, 8]).on_press(Msg::TransferCancel(None)),
+        ]
+        .align_y(Alignment::Center),
+        container(scrollable(container(lines).padding(Padding { right: 10.0, ..Padding::ZERO })).direction(thin_scroll())).max_height(150),
+    ]
+    .spacing(6)
+    .into()
+}
+
 fn tool<'a>(ico: char, label: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
     hint(button(icon(ico).size(15)).style(st::ghost).padding(7).on_press_maybe(msg), label).into()
 }
@@ -518,7 +567,7 @@ fn view_browser<'a>(
         tool(ic::EDIT, "Modifier sur le PC (renvoi auto à l'enregistrement)", one_file.then_some(Msg::EditRemote)),
         tool(ic::FOLDER_PLUS, "Nouveau dossier", Some(Msg::NewDirStart)),
         tool(ic::RENAME, "Renommer", one.is_some().then_some(Msg::RenameStart)),
-        Space::new().width(Length::Fill),
+        if show_date { filter_input(f, Pane::Remote) } else { Space::new().width(Length::Fill).into() },
         hint(
             button(icon(ic::PANEL_BOTTOM).size(15).color(if show_local { st::c().accent } else { st::c().muted }))
                 .style(st::ghost)
@@ -534,7 +583,7 @@ fn view_browser<'a>(
     .spacing(2)
     .align_y(Alignment::Center);
 
-    let mut col = column![path_bar, toolbar].spacing(8);
+    let mut col = column![path_bar, toolbar].push((!show_date).then(|| filter_input(f, Pane::Remote))).spacing(8);
 
     if let Some(n) = &f.new_dir {
         col = col.push(inline_input(ic::FOLDER_PLUS, "Nom du nouveau dossier", n, Msg::NewDirName, Msg::NewDirOk));
@@ -588,20 +637,24 @@ fn view_browser<'a>(
         }
 
     if let Some((d, pending)) = &f.denied {
+        let job = f.jobs.iter().find(|j| matches!(pending, Pending::Job(id) if *id == j.id)).map(|j| &j.work);
         let what = match pending {
-            crate::app::Pending::Upload(p) if p.len() > 1 => format!("{} fichiers à envoyer", p.len()),
-            crate::app::Pending::Upload(_) => "l'envoi".to_string(),
-            crate::app::Pending::Edit(_) => "l'enregistrement du fichier édité".into(),
-            crate::app::Pending::Mkdir(_) => "la création du dossier".into(),
-            crate::app::Pending::Rename(..) => "le renommage".into(),
-            crate::app::Pending::Remove(_) => "la suppression".into(),
-            crate::app::Pending::Download(p) if p.len() > 1 => format!("{} fichiers à récupérer", p.len()),
-            crate::app::Pending::Download(_) => "la récupération".into(),
-            crate::app::Pending::EditOpen(_) => "l'ouverture pour édition".into(),
-            crate::app::Pending::Chmod(..) => "le changement de droits".into(),
-            crate::app::Pending::Sync(_) => "la synchronisation".into(),
+            Pending::Job(_) => match job {
+                Some(Work::Upload { paths, .. }) if paths.len() > 1 => format!("{} fichiers à envoyer", paths.len()),
+                Some(Work::Download(p)) if p.len() > 1 => format!("{} fichiers à récupérer", p.len()),
+                Some(Work::Download(_)) => "la récupération".into(),
+                Some(Work::Edit { .. }) => "l'ouverture pour édition".into(),
+                Some(Work::Sync(_)) => "la synchronisation".into(),
+                _ => "l'envoi".to_string(),
+            },
+            Pending::Edit(_) => "l'enregistrement du fichier édité".into(),
+            Pending::Mkdir(_) => "la création du dossier".into(),
+            Pending::Rename(..) => "le renommage".into(),
+            Pending::Remove(_) => "la suppression".into(),
+            Pending::Chmod(..) => "le changement de droits".into(),
+            Pending::Compare => "la comparaison".into(),
         };
-        let reading = matches!(pending, crate::app::Pending::Download(_) | crate::app::Pending::EditOpen(_) | crate::app::Pending::Sync(false));
+        let reading = matches!(pending, Pending::Compare) || matches!(job, Some(Work::Download(_) | Work::Edit { .. }));
         col = col.push(
             container(
                 column![
@@ -728,12 +781,12 @@ fn view_browser<'a>(
         mouse_area(
             container(file_list(
                 Pane::Remote,
-                &f.entries,
+                f.shown(Pane::Remote),
                 &f.selected,
                 f.hovered.as_deref(),
                 (layout.remote_sort, layout.remote_desc),
                 show_date,
-                if f.listing.pending() { "Chargement…" } else { "Dossier vide — glisse des fichiers ici" },
+                if f.listing.pending() { "Chargement…" } else if f.entries.is_empty() { "Dossier vide — glisse des fichiers ici" } else { NO_MATCH },
                 scroll,
             ))
             .padding(2)
@@ -748,8 +801,8 @@ fn view_browser<'a>(
 }
 
 /// Hauteur d'une ligne de fichier, et pas d'une ligne à la suivante.
-const ROW: f32 = 27.0;
-const PITCH: f32 = ROW + 1.0;
+pub(crate) const ROW: f32 = 27.0;
+pub(crate) const PITCH: f32 = ROW + 1.0;
 
 /// Découpe `n` lignes en blocs ; pour chacun : faut-il le construire ? Un
 /// dossier de 5000 fichiers se redessine alors aussi vite qu'un petit. Les
@@ -769,7 +822,7 @@ fn blocks(n: usize, scroll: f32, height: f32) -> impl Iterator<Item = (std::ops:
 #[allow(clippy::too_many_arguments)]
 fn file_list<'a>(
     pane: Pane,
-    entries: &'a [Entry],
+    entries: Vec<&'a Entry>,
     selected: &'a [String],
     hovered: Option<&'a str>,
     sort: (SortKey, bool),
@@ -804,7 +857,7 @@ fn file_list<'a>(
         let mut rows = column![].spacing(PITCH - ROW);
         for (r, shown) in blocks(entries.len(), scroll[pane as usize], size.height) {
             rows = rows.push(if shown {
-                let line = |e: &'a Entry| entry_row(pane, e, selected.contains(&e.name), hovered == Some(e.name.as_str()), show_date, name_max);
+                let line = |e: &&'a Entry| entry_row(pane, e, selected.contains(&e.name), hovered == Some(e.name.as_str()), show_date, name_max);
                 Element::from(column(entries[r].iter().map(line)).spacing(PITCH - ROW))
             } else {
                 Space::new().height(r.len() as f32 * PITCH - (PITCH - ROW)).into()

@@ -158,6 +158,9 @@ impl Drop for PartFile {
 /// un fichier à moitié écrit.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // Une à la fois : deux sauvegardes du même fichier partageraient la copie provisoire.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let p = PartFile::new(path);
     let mut f = std::fs::File::create(&p.part)?;
     f.write_all(data)?;

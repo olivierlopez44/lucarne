@@ -36,7 +36,6 @@ pub(crate) enum Sync {
     /// La lâcher arrête la comparaison.
     Comparing(#[allow(dead_code)] iced::task::Handle),
     Ready(remote::Plan),
-    Sending(remote::Plan),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -159,17 +158,15 @@ impl Tab {
 /// Action d'écriture à rejouer après un refus (via sudo).
 #[derive(Debug, Clone)]
 pub(crate) enum Pending {
-    Upload(Vec<(String, PathBuf)>),
+    /// Transfert de la liste, remis en attente.
+    Job(u64),
     Mkdir(String),
     Rename(String, String),
     Remove(Vec<String>),
     Edit(PathBuf),
-    Download(Vec<PendingDownload>),
-    /// Ouverture pour édition : (nom dans le dossier courant).
-    EditOpen(String),
     Chmod(Vec<String>, String),
-    /// Synchronisation refusée : pendant l'envoi (`true`) ou la comparaison.
-    Sync(bool),
+    /// Comparaison avant une synchronisation.
+    Compare,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -223,16 +220,13 @@ pub(crate) struct Files {
     /// Listages demandés, en attente de réponse (voir `Listing`).
     pub(crate) listing: Listing,
     pub(crate) local_listing: Listing,
-    /// Envois en attente : dossier de la cible (celui affiché au moment du
-    /// choix, on peut naviguer ensuite) et élément du PC.
-    pub(crate) queue: VecDeque<(String, PathBuf)>,
-    /// Envois qui remplaceraient un élément de la cible : on demande d'abord.
+    /// Texte qui filtre chaque liste, cible puis PC.
+    pub(crate) filter: [String; 2],
+    /// Transferts en cours et en attente, dans l'ordre demandé.
+    pub(crate) jobs: Vec<Job>,
+    /// Envois qui remplaceraient un élément de la cible (dossier affiché au
+    /// moment du choix, élément du PC) : on demande d'abord.
     pub(crate) upload_ask: Vec<(String, PathBuf)>,
-    pub(crate) transfer: Option<(String, f32)>,
-    /// Tâche du transfert en cours ; la lâcher l'annule.
-    pub(crate) transfer_task: Option<iced::task::Handle>,
-    /// Débit du transfert en cours (vitesse, temps restant).
-    pub(crate) rate: Option<lucarne::rate::Rate>,
     pub(crate) status: String,
     // Panneau PC
     pub(crate) local_dir: PathBuf,
@@ -245,12 +239,6 @@ pub(crate) struct Files {
     pub(crate) overwrite: Option<Overwrite>,
     /// Fichiers distants ouverts dans un éditeur du PC.
     pub(crate) edits: Vec<RemoteEdit>,
-    /// Lot en cours d'envoi (pour le rejouer en cas de refus) et dossier
-    /// de la cible où il va.
-    pub(crate) current_upload: Vec<PathBuf>,
-    pub(crate) upload_dir: String,
-    /// Récupération en cours (idem).
-    pub(crate) current_download: Option<Pending>,
     /// Écriture refusée : diagnostic + action à rejouer.
     pub(crate) denied: Option<(Denied, Pending)>,
     /// sudo attend un mot de passe pour cette action.
@@ -258,10 +246,6 @@ pub(crate) struct Files {
     pub(crate) sudo_input: String,
     /// Boîte « Droits… » ouverte (valeur saisie).
     pub(crate) chmod: Option<String>,
-    /// MD5 des fichiers du lot envoyé (pour l'historique).
-    pub(crate) hashes: Vec<(PathBuf, String)>,
-    /// Glisser vers l'explorateur en préparation (fichier en cours de copie locale).
-    pub(crate) drag_out: Option<DragOut>,
     pub(crate) sync: Option<Sync>,
 }
 
@@ -338,11 +322,6 @@ pub(crate) enum Closing {
     Tab(u64),
 }
 
-pub(crate) struct DragOut {
-    pub(crate) count: usize,
-    pub(crate) released: bool,
-}
-
 impl Files {
     pub(crate) fn remote(&self) -> Option<Arc<Remote>> {
         match &self.conn {
@@ -350,13 +329,24 @@ impl Files {
             _ => None,
         }
     }
-    /// La synchronisation en cours d'envoi, qui se termine (une comparaison
-    /// affichée en attendant un autre transfert n'est pas concernée).
-    pub(crate) fn take_sending(&mut self) -> Option<remote::Plan> {
-        match self.sync.take_if(|s| matches!(s, Sync::Sending(_))) {
-            Some(Sync::Sending(p)) => Some(p),
-            _ => None,
+    /// Lignes affichées dans un panneau : celles que le filtre laisse passer.
+    pub(crate) fn shown(&self, pane: Pane) -> Vec<&Entry> {
+        let q = self.filter[pane as usize].trim().to_lowercase();
+        let all = if pane == Pane::Remote { &self.entries } else { &self.local_entries };
+        all.iter().filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q)).collect()
+    }
+    /// Sélection d'un panneau, et point de départ d'une plage (Maj+clic, flèches).
+    pub(crate) fn selection(&mut self, pane: Pane) -> (&mut Vec<String>, &mut Option<String>) {
+        match pane {
+            Pane::Remote => (&mut self.selected, &mut self.anchor),
+            Pane::Local => (&mut self.local_selected, &mut self.local_anchor),
         }
+    }
+    /// Désélectionne ce qui n'est plus affiché : « Supprimer » ne doit jamais
+    /// viser un fichier qu'on ne voit pas.
+    pub(crate) fn keep_shown_selected(&mut self, pane: Pane) {
+        let shown: std::collections::HashSet<String> = self.shown(pane).into_iter().map(|e| e.name.clone()).collect();
+        self.selection(pane).0.retain(|n| shown.contains(n));
     }
     /// L'entrée sélectionnée, s'il y en a exactement une.
     pub(crate) fn selected_entry(&self) -> Option<&Entry> {
