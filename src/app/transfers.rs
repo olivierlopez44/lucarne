@@ -70,6 +70,49 @@ fn file_name(p: &std::path::Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+/// Le transfert de l'onglet est fini, en échec, annulé ou coupé : rend ses
+/// lignes d'historique, une par élément envoyé (avec MD5) ou récupéré.
+pub(super) fn end_transfer(tab: &mut Tab, ok: bool, detail: &str) -> Vec<history::Item> {
+    let sudo = sudo_for(tab).enabled;
+    let f = &mut tab.files;
+    let label = f.transfer.take().map(|(l, _)| l).unwrap_or_default();
+    let (uploads, download) = (std::mem::take(&mut f.current_upload), f.current_download.take());
+    let hashes = std::mem::take(&mut f.hashes);
+    let mut items = vec![];
+    if label.starts_with('↑') {
+        for p in uploads {
+            let name = file_name(&p);
+            let size = std::fs::metadata(&p).map(|m| if m.is_dir() { 0 } else { m.len() }).unwrap_or(0);
+            let md5 = hashes.iter().find(|(h, _)| *h == p).map(|(_, m)| m.clone());
+            items.push(("envoi", remote::join(&f.upload_dir, &name), name, size, md5));
+        }
+    }
+    if let (true, Some(Pending::Download(list))) = (label.starts_with('↓'), download) {
+        items.extend(list.into_iter().map(|d| ("récupération", d.remote, d.name, d.size, None)));
+    }
+    if let Some(p) = f.take_sending() {
+        items.push(("synchronisation", p.remote.clone(), file_name(&p.local), p.size(), None));
+    }
+    // Lot interrompu : les fichiers dont le MD5 est connu sont déjà en
+    // place (avec sudo, ils attendaient dans /tmp : rien ne l'est).
+    let in_place = |md5: &Option<String>| ok || (md5.is_some() && !sudo);
+    items
+        .into_iter()
+        .map(|(kind, remote_path, name, size, md5)| history::Item {
+            when: chrono::Local::now().timestamp(),
+            session: tab.session.label(),
+            host: tab.session.host.clone(),
+            kind: kind.into(),
+            remote_path,
+            name,
+            size,
+            ok: in_place(&md5),
+            detail: if in_place(&md5) && !ok { "envoyé avant l'arrêt du lot".into() } else { detail.into() },
+            md5,
+        })
+        .collect()
+}
+
 /// Envoie tout ce qui attend dans la file, en un seul lot (fichiers
 /// envoyés en parallèle).
 pub(super) fn next_upload(tab: &mut Tab) -> Task<Msg> {
@@ -308,52 +351,12 @@ impl App {
                             Ok(m) => (true, m.clone()),
                             Err(e) => (false, e.clone()),
                         };
-                        let sudo = sudo_for(tab).enabled;
-                        let f = &mut tab.files;
-                        let mut items = vec![];
-                        if was_upload {
-                            for p in std::mem::take(&mut f.current_upload) {
-                                let name = file_name(&p);
-                                let size = std::fs::metadata(&p).map(|m| if m.is_dir() { 0 } else { m.len() }).unwrap_or(0);
-                                let md5 = f.hashes.iter().find(|(h, _)| *h == p).map(|(_, m)| m.clone());
-                                items.push(("envoi", remote::join(&f.upload_dir, &name), name, size, md5));
-                            }
-                        }
-                        if let (true, Some(Pending::Download(list))) = (was_download, &f.current_download) {
-                            for d in list {
-                                items.push(("récupération", d.remote.clone(), d.name.clone(), d.size, None));
-                            }
-                        }
-                        if let Some(p) = f.take_sending() {
-                            items.push(("synchronisation", p.remote.clone(), file_name(&p.local), p.size(), None));
-                        }
-                        f.current_upload.clear();
-                        f.current_download = None;
-                        f.hashes.clear();
-                        // Lot interrompu : les fichiers dont le MD5 est connu sont déjà en
-                        // place (avec sudo, ils attendaient dans /tmp : rien ne l'est).
-                        let in_place = |md5: &Option<String>| ok || (md5.is_some() && !sudo);
-                        let sent = items.iter().filter(|i| in_place(&i.4)).count();
+                        let items = end_transfer(tab, ok, &detail);
+                        let sent = items.iter().filter(|i| i.ok).count();
                         let res = match res {
                             Err(e) if sent > 0 => Err(format!("{e} · {sent} envoyé(s) sur {}", items.len())),
                             r => r,
                         };
-                        let items: Vec<history::Item> = items
-                            .into_iter()
-                            .map(|(kind, remote_path, name, size, md5)| history::Item {
-                                when: chrono::Local::now().timestamp(),
-                                session: tab.session.label(),
-                                host: tab.session.host.clone(),
-                                kind: kind.into(),
-                                remote_path,
-                                name,
-                                size,
-                                ok: in_place(&md5),
-                                detail: if in_place(&md5) && !ok { "envoyé avant l'échec du lot".into() } else { detail.clone() },
-                                md5,
-                            })
-                            .collect();
-                        tab.files.transfer = None;
                         tab.files.status = match res {
                             Ok(m) => m,
                             Err(e) => format!("Erreur : {e}"),
@@ -414,22 +417,23 @@ impl App {
             }
             Msg::TransferCancel => {
                 if let Some(t) = self.active_tab().filter(|t| t.files.transfer.is_some()) {
+                    let upload = t.files.transfer.as_ref().is_some_and(|(l, _)| l.starts_with('↑'));
+                    t.files.transfer_task = None;
+                    let items = end_transfer(t, false, "annulé avant la fin du transfert");
                     let f = &mut t.files;
-                    let upload = !f.current_upload.is_empty() || f.take_sending().is_some();
-                    f.transfer_task = None;
-                    f.transfer = None;
                     f.rate = None;
                     f.queue.clear();
-                    f.current_upload.clear();
-                    f.current_download = None;
                     f.drag_out = None;
                     f.status = "Transfert annulé : les fichiers déjà passés restent en place".into();
-                    if upload {
+                    let refresh = if upload {
                         let dir = f.cwd.clone();
-                        return list(t, dir);
-                    }
-                    let dir = t.files.local_dir.clone();
-                    return list_local(t, dir);
+                        list(t, dir)
+                    } else {
+                        let dir = f.local_dir.clone();
+                        list_local(t, dir)
+                    };
+                    self.record(items);
+                    return refresh;
                 }
             }
             Msg::SyncCompare => {

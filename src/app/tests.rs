@@ -1002,6 +1002,57 @@ fn annuler_un_transfert_vide_la_file() {
     assert!(f.transfer.is_none() && f.queue.is_empty() && f.current_upload.is_empty());
 }
 
+/// Annulé ou coupé : l'historique garde ce qui est passé et ce qui ne l'est pas.
+#[tokio::test]
+async fn transfert_annule_ou_coupe_garde_son_historique() {
+    let upload = |f: &mut Files| {
+        f.transfer = Some(("↑ 2 éléments".into(), 0.5));
+        f.upload_dir = "/opt".into();
+        f.current_upload = vec!["C:/x/a".into(), "C:/x/b".into()];
+        f.hashes = vec![("C:/x/a".into(), "0123".into())];
+    };
+    let lines = |a: &App| {
+        let mut v: Vec<_> = a.history.iter().map(|h| (h.name.clone(), h.ok, h.detail.clone())).collect();
+        v.sort();
+        v
+    };
+    let line = |n: &str, ok: bool, d: &str| (n.to_string(), ok, d.to_string());
+    let sent = || line("a", true, "envoyé avant l'arrêt du lot");
+
+    let mut a = app();
+    connected(&mut a);
+    upload(&mut a.tabs[0].files);
+    let _ = a.update(Msg::TransferCancel);
+    assert_eq!(lines(&a), [sent(), line("b", false, "annulé avant la fin du transfert")]);
+    let _ = a.update(Msg::TransferCancel);
+    assert_eq!(a.history.len(), 2, "rien de plus à noter");
+
+    // Récupération.
+    a.history.clear();
+    let f = &mut a.tabs[0].files;
+    f.transfer = Some(("↓ c".into(), 0.5));
+    f.current_download = Some(Pending::Download(vec![PendingDownload { name: "c".into(), remote: "/opt/c".into(), local: "C:/x/c".into(), size: 3, is_dir: false }]));
+    let _ = a.update(Msg::TransferCancel);
+    assert_eq!(lines(&a), [line("c", false, "annulé avant la fin du transfert")]);
+
+    // Avec sudo, tout attendait dans /tmp : rien n'est arrivé.
+    a.history.clear();
+    a.tabs[0].session.use_sudo = true;
+    upload(&mut a.tabs[0].files);
+    let _ = a.update(Msg::TransferCancel);
+    assert!(a.history.len() == 2 && a.history.iter().all(|h| !h.ok));
+    a.tabs[0].session.use_sudo = false;
+
+    // Coupure.
+    a.history.clear();
+    a.tabs[0].files.conn = Conn::Ready(testutil::fake_target().await.0);
+    upload(&mut a.tabs[0].files);
+    let cut = mark_lost(&mut a.tabs[0], "coupure");
+    a.record(cut);
+    assert_eq!(lines(&a), [sent(), line("b", false, "coupé avant la fin du transfert")]);
+    assert!(mark_lost(&mut a.tabs[0], "coupure").is_empty());
+}
+
 #[test]
 fn mot_de_passe_refuse_n_insiste_pas() {
     let mut a = app();

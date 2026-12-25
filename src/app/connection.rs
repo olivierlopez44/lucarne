@@ -49,7 +49,10 @@ fn connect(tab: &mut Tab) -> Task<Msg> {
     task
 }
 
-pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
+/// Rend les lignes d'historique du transfert coupé, s'il y en avait un.
+#[must_use]
+pub(super) fn mark_lost(tab: &mut Tab, why: &str) -> Vec<history::Item> {
+    let mut items = vec![];
     if matches!(tab.files.conn, Conn::Ready(_)) {
         tab.files.conn = Conn::Lost {
             attempts: 0,
@@ -57,13 +60,13 @@ pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
             in_flight: false,
             last_error: why.to_string(),
         };
-        if tab.files.transfer.take().is_some() || !tab.files.queue.is_empty() {
+        let cut = tab.files.transfer.is_some();
+        items = end_transfer(tab, false, "coupé avant la fin du transfert");
+        if cut || !tab.files.queue.is_empty() {
             tab.files.status = "Erreur : transfert interrompu par la coupure, à relancer après la reconnexion".into();
         }
         tab.files.transfer_task = None;
         tab.files.queue.clear();
-        tab.files.current_upload.clear();
-        tab.files.current_download = None;
         tab.files.drag_out = None;
         tab.files.sync = None;
         tab.files.listing.cancel();
@@ -72,6 +75,7 @@ pub(super) fn mark_lost(tab: &mut Tab, why: &str) {
         tab.tunnels.clear();
         tab.menu = None;
     }
+    items
 }
 
 /// Ouvre les tunnels de la session (en fermant ceux qui le seraient déjà).
@@ -238,10 +242,11 @@ impl App {
             }
             Msg::Tick => {
                 let mut tasks = vec![];
+                let mut cut = vec![];
                 for tab in &mut self.tabs {
                     // Coupure détectée par le keepalive (cible qui redémarre…).
                     if tab.files.remote().is_some_and(|r| r.is_closed()) {
-                        mark_lost(tab, "connexion interrompue");
+                        cut.extend(mark_lost(tab, "connexion interrompue"));
                     }
                     if let Some(v) = &mut tab.vnc {
                         v.wake();
@@ -260,6 +265,7 @@ impl App {
                             tasks.push(if tab.vnc.is_some() { open_vnc(tab) } else { connect(tab) });
                         }
                 }
+                self.record(cut);
                 return Task::batch(tasks);
             }
             Msg::ReconnectNow => {

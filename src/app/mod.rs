@@ -38,7 +38,7 @@ use keys::pass_keys;
 use ops::{failed_pending, sudo_for};
 use terminal::{SharedLog, cwd_after, open_shell, start_local_shell, stop_log};
 use vnc::open_vnc;
-use transfers::{next_upload, run_transfer, start_compare, start_downloads, start_drag_out};
+use transfers::{end_transfer, next_upload, run_transfer, start_compare, start_downloads, start_drag_out};
 
 use crate::style;
 use iced::keyboard::Modifiers;

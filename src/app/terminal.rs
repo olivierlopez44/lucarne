@@ -173,7 +173,10 @@ impl App {
                     {
                         // Shell fermé. Connexion perdue → reconnexion ; sinon « exit ».
                         match tab.files.remote() {
-                            Some(r) if r.is_closed() => mark_lost(tab, "connexion interrompue"),
+                            Some(r) if r.is_closed() => {
+                                let cut = mark_lost(tab, "connexion interrompue");
+                                self.record(cut);
+                            }
                             Some(_) => tab.shell_ended = true,
                             None if tab.local => tab.shell_ended = true,
                             None => {}
