@@ -89,14 +89,14 @@ cargo test sudo            # seulement les tests dont le nom contient « sudo »
 cargo test -p iced_term    # ceux du terminal (dépendance modifiée)
 ```
 
-283 tests, répartis en plusieurs groupes :
+284 tests, répartis en plusieurs groupes :
 
 | Où | Quoi | Combien |
 |---|---|---|
 | `src/remote/` | Chemins, protection des noms pour le shell, tailles, messages d'erreur et de fin d'envoi, `known_hosts`, tri, droits valides, génération de clé, MD5 d'un fichier du PC, **noms adaptés à Windows** (collisions de casse comprises). Les **scripts shell réellement envoyés à la cible** sont exécutés avec `sh` et avec **BusyBox** : listage (noms difficiles, dates, droits), **listage récursif** d'un dossier, droits conservés, déplacement sudo, installation de clé sans doublon, **dossier du shell** (faux `/proc` : shell, programme au premier plan, connexion sans terminal). Chemins renvoyés par la cible qui tenteraient de sortir du dossier (`..`) refusés. **Archives `tar`** : relecture à l'identique, archive coupée ou hostile, extraction sur la cible, noms hostiles ignorés, envoi coupé sans dégât, **liste, recherche (noms masqués) et suppression dans `known_hosts`**, **comparaison et mise en place d'une synchronisation**. Face à une **fausse cible SSH** dans le même processus (`testutil.rs`) : disque plein, commandes trop longues, mauvais mot de passe sudo, gros collage, mot de passe demandé par question, fichier disparu pendant une récupération ; et un serveur saturé qui raccroche | 57 |
 | `src/snippets.rs` | Suivi de la ligne tapée (retour arrière, flèches, Tab, collage, Ctrl+C/L/U, accents), priorité des abréviations par portée, envoi multiligne, détection des commandes dangereuses (sans faux positifs comme `reboot.log`), raccourcis autorisés/refusés, doublons, lecture/écriture TOML | 7 |
 | `src/monitor.rs` | Lecture de `/proc` (CPU, mémoire, réseau, `df` avec noms longs ou espaces, températures, processus aux noms avec parenthèses), calcul des % et débits, compteurs qui reculent après reboot, relevés tronqués ; **le script est réellement exécuté avec sh et BusyBox** | 9 |
-| `src/session.rs`, `src/serial.rs`, `src/sshconfig.rs`, `src/sshedit.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs`, `src/update.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible**, **port série** (débranché, repris, libéré ; pseudo-terminal sous Linux), **modification de `~/.ssh/config`** (reste du fichier identique à l'octet près, saisies piégées refusées), **mise à jour** (versions, empreinte exigée, remplacement du programme), **deux fenêtres ouvertes en même temps** | 56 |
+| `src/session.rs`, `src/serial.rs`, `src/sshconfig.rs`, `src/sshedit.rs`, `src/local.rs`, `src/log.rs`, `src/history.rs`, `src/rate.rs`, `src/update.rs` | Sessions, anciens fichiers de config, fichiers du PC, **noms interdits sous Windows**, **choix du shell local**, **journal** (couleurs retirées, `\r`, UTF-8 coupé, horodatage), **historique** (lecture/écriture/filtre), **débit** (moyenne glissante, temps restant), **import de `~/.ssh/config`**, **écriture atomique, fichier des sessions illisible**, **port série** (débranché, repris, libéré ; pseudo-terminal sous Linux), **modification de `~/.ssh/config`** (reste du fichier identique à l'octet près, saisies piégées refusées), **mise à jour** (versions, empreinte exigée, remplacement du programme), **deux fenêtres ouvertes en même temps**, **manuel embarqué complet** | 57 |
 | `src/vnc/` | **Client VNC** face à un serveur simulé : mot de passe (comparé à OpenSSL), TLS, certificat inconnu ou changé, jamais de retour en clair en silence, **TLS sans certificat contre le vrai OpenSSL** (chaque chiffrement, données altérées), chaque encodage d'image, données quelconques sans plantage, clavier et souris | 14 |
 | `src/rdp/` | **Client RDP** face au serveur d'IronRDP, dans le même processus : certificat, mot de passe (NLA), image, changement de taille, clavier, souris, presse-papiers. Jamais essayé contre un vrai Windows | 6 |
 | `src/app/tests.rs`, `src/view/`, `src/fit.rs`, `src/style.rs` | Logique de l'interface sans fenêtre : sélection, glisser, fiche, onglets, reconnexion, sudo, **raccourcis** (dont Tab), notifications, tri, clic droit, thème, zoom, groupes, diffusion, journal, **2ᵉ onglet / duplication**, **relevés de performances**, **récupération de dossiers**, **débit**, **terminal local**, **envoi par lot** (une ligne d'historique par fichier), **conflits d'édition**, **suivi du terminal**, construction de la vue, **relais**, **annulation, fermeture à confirmer**, **onglet série**, **écran Dossier .ssh**, **bandeau de mise à jour**, **recherche dans le terminal, tunnels, synchronisation**, **onglet VNC** (questions, reconnexion, touches relâchées, souris), **onglet RDP** (fiche, taille, codes clavier, fin de session), **liste des transferts** (parallèles, même fichier, annulation, refus sudo), **filtre et clavier dans les fichiers, onglets rouverts, commande à la connexion**, **modifications non envoyées, réponses en retard, Échap** (contre la fausse cible SSH), **contraste des deux thèmes**, **gros dossiers** | 104 |
@@ -123,6 +123,19 @@ cargo run --example selftest -- 192.168.1.50 22 root C:\Users\moi\.ssh\id_ed2551
 
 Ce test crée un dossier de test, envoie un fichier de 3 Mo (avec contrôle MD5) et une arborescence, récupère le fichier, compare les octets, renomme, puis supprime le dossier. Pour une authentification par mot de passe, remplace la clé par `-` et ajoute le mot de passe en dernier argument.
 
+## Manuel
+
+`docs/manuel/index.html` est le manuel ouvert par le bouton « Manuel ». `build.rs` l'embarque avec ses images dans l'exécutable (environ 5 Mo), et Lucarne l'écrit sur le disque au clic : dans le cache de l'utilisateur sous Windows, dans `Documents/Lucarne/manuel` sous Linux, car un navigateur installé par snap ne lit pas les dossiers cachés.
+
+Ses films montrent la vraie interface, dessinée sans fenêtre avec des données inventées (`src/app/manuel.rs`). À refaire quand l'interface change :
+
+```
+cargo test --bin lucarne manuel -- --ignored             # tous (plusieurs minutes)
+cargo test --bin lucarne manuel::sudo -- --ignored       # un seul
+```
+
+Pour en ajouter un : un bloc `film!` dans `manuel.rs`, puis `<figure data-film="nom">` dans la page. Un test vérifie que la page et les images vont ensemble.
+
 ## Dépendance modifiée
 
 `vendor/iced_term` est une copie d'iced_term 0.8 (licence MIT), branchée via `[patch.crates-io]`. J'y ai ajouté :
@@ -146,7 +159,7 @@ Ce test crée un dossier de test, envoie un fichier de 3 Mo (avec contrôle MD5)
 | `src/local.rs`, `session.rs`, `serial.rs`, `sshconfig.rs`, `sshedit.rs`, `snippets.rs`, `monitor.rs`, `history.rs`, `log.rs`, `rate.rs`, `update.rs` | Fichiers du PC, sessions et préférences, port série, import OpenSSH et modification de `config`, commandes favorites, performances, historique, journal, débit, mise à jour |
 | `src/vnc/` | Client VNC : `mod.rs` (connexion, mot de passe, échanges), `tls.rs` (certificat retenu), `anon.rs` (TLS sans certificat), `decode.rs` (images) |
 | `src/rdp/` | Client RDP : connexion, erreurs en français, écran, clavier, souris, presse-papiers |
-| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `ssh`, `vnc`, `prefs`, `updates`) ; `state.rs` et `msg.rs` définissent les types |
+| `src/app/` | État et logique de l'interface (modèle Elm d'iced) : `mod.rs` aiguille chaque message vers le module de son domaine (`sessions`, `terminal`, `keys`, `snippets`, `monitor`, `connection`, `files`, `ops`, `transfers`, `edit`, `ssh`, `vnc`, `prefs`, `updates`) ; `state.rs` et `msg.rs` définissent les types ; `manuel.rs` dessine les films du manuel |
 | `src/view/` | Affichage, un fichier par zone : barre latérale, terminal, fichiers, fiche, préférences, commandes, historique, performances, écran VNC et RDP |
 | `src/style.rs`, `src/fit.rs` | Thèmes et icônes, noms coupés avec « … » |
 

@@ -175,11 +175,11 @@ impl App {
             .into()
     }
 
-    /// Boutons du bas : thème, historique, à propos, préférences.
+    /// Boutons du bas : thème, historique, préférences, manuel, à propos.
     fn sidebar_footer(&self, vertical: bool) -> Element<'_, Msg> {
         let light = self.store.prefs.light;
         let b = |ico: char, msg: Msg, label: &'static str| -> Element<'static, Msg> {
-            let btn = button(icon(ico).size(15)).style(st::ghost).padding(7).on_press(msg);
+            let btn = button(icon(ico).size(15)).style(st::ghost).padding([7, if vertical { 7 } else { 5 }]).on_press(msg);
             if vertical { hint_right(btn, label) } else { tooltip(btn, container(text(label).size(11.5)).padding([4, 8]).style(st::tooltip_box), tooltip::Position::Top).gap(4).into() }
         };
         let items = [
@@ -188,12 +188,15 @@ impl App {
             b(ic::KEY, Msg::Ssh(crate::app::SshMsg::Open(crate::app::SshPage::Known)), "Dossier .ssh : hôtes connus et config"),
             b(ic::HISTORY, Msg::OpenHistory, "Historique des transferts"),
             b(ic::SETTINGS, Msg::OpenPrefs, "Préférences"),
+            b(ic::BOOK, Msg::OpenManual, "Manuel"),
             b(ic::INFO, Msg::OpenAbout, "À propos et raccourcis"),
         ];
         if vertical {
             column(items).spacing(2).align_x(Alignment::Center).into()
         } else {
-            container(row(items).spacing(2)).padding(Padding { top: 6.0, ..Padding::ZERO }).into()
+            // Répartis sur la largeur : les sept tiennent dans la barre la plus étroite.
+            let items = items.into_iter().map(|b| container(b).center_x(Length::Fill).into());
+            container(row(items)).max_width(217).padding(Padding { top: 6.0, ..Padding::ZERO }).into()
         }
     }
 

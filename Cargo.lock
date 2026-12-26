@@ -2842,6 +2842,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iced_selector"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1442ccc30959cc48b3a624233521ef7f3bc3e06528b6fe306c3a775fbddc4fe"
+dependencies = [
+ "iced_core",
+]
+
+[[package]]
 name = "iced_term"
 version = "0.8.0"
 dependencies = [
@@ -2852,6 +2861,23 @@ dependencies = [
  "iced_graphics",
  "open",
  "tokio",
+]
+
+[[package]]
+name = "iced_test"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b56c26cc6e63958ce6be06a68fa3136fd5f646da6302ee12abf1a0f311dd0166"
+dependencies = [
+ "iced_futures",
+ "iced_program",
+ "iced_renderer",
+ "iced_runtime",
+ "iced_selector",
+ "nom 8.0.0",
+ "png",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3882,7 +3908,7 @@ checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 
 [[package]]
 name = "lucarne"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -3896,12 +3922,15 @@ dependencies = [
  "getrandom 0.3.4",
  "iced",
  "iced_term",
+ "iced_test",
+ "image",
  "ironrdp",
  "ironrdp-server",
  "ironrdp-tokio",
  "md-5 0.10.6",
  "num-bigint 0.5.1",
  "opener",
+ "png",
  "rfd",
  "ring",
  "russh",

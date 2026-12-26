@@ -1,7 +1,7 @@
 //! Fichiers du PC (panneau du bas).
 
 use crate::remote::Entry;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Liste un dossier local : dossiers d'abord, puis ordre alphabétique.
 pub async fn list(dir: PathBuf) -> Result<(PathBuf, Vec<Entry>), String> {
@@ -169,12 +169,32 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
     p.commit()
 }
 
+include!(concat!(env!("OUT_DIR"), "/manuel.rs"));
+
+/// Écrit sur le disque le manuel embarqué, pour le navigateur. Renvoie la page à ouvrir.
+pub fn manual() -> std::io::Result<PathBuf> {
+    // Sous Linux, un navigateur installé par snap ne lit pas les dossiers cachés (~/.cache).
+    let visible = if cfg!(windows) { None } else { directories::UserDirs::new().and_then(|d| d.document_dir().map(|p| p.join("Lucarne"))) };
+    write_manual(&visible.unwrap_or_else(cache).join("manuel"))
+}
+
+fn write_manual(dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir.join("films"))?;
+    for (name, bytes) in MANUAL {
+        std::fs::write(dir.join(name), bytes)?;
+    }
+    Ok(dir.join("index.html"))
+}
+
 fn work_base() -> PathBuf {
+    cache().join("travail")
+}
+
+fn cache() -> PathBuf {
     match std::env::var_os("LUCARNE_CONFIG_DIR") {
         Some(d) => PathBuf::from(d),
         None => directories::ProjectDirs::from("", "", "lucarne").map_or_else(std::env::temp_dir, |d| d.cache_dir().to_path_buf()),
     }
-    .join("travail")
 }
 
 /// Dossier des copies de travail (édition, glisser vers l'explorateur), propre
@@ -314,6 +334,25 @@ mod tests {
         }
         #[cfg(not(windows))]
         assert_eq!(local_name("a:b"), "a:b", "rien à changer hors Windows");
+    }
+
+    /// Chaque film cité par la page est embarqué avec toutes ses images, et inversement.
+    #[test]
+    fn manuel_complet() {
+        let dir = std::env::temp_dir().join(format!("lucarne-manuel-{}", std::process::id()));
+        let page = std::fs::read_to_string(write_manual(&dir).unwrap()).unwrap();
+        let mut cited: Vec<&str> = page.split("data-film=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+        let mut expected = vec!["index.html".to_string()];
+        cited.sort_unstable();
+        for film in cited {
+            let steps = std::fs::read_to_string(dir.join(format!("films/{film}.js"))).unwrap_or_else(|_| panic!("film {film} absent"));
+            expected.push(format!("films/{film}.js"));
+            expected.extend((1..=steps.matches("\"texte\"").count()).map(|n| format!("films/{film}-{n}.png")));
+        }
+        let mut embedded: Vec<String> = MANUAL.iter().map(|m| m.0.to_string()).collect();
+        (expected.sort(), embedded.sort());
+        assert_eq!(expected, embedded);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

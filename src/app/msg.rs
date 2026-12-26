@@ -238,6 +238,7 @@ pub(crate) enum Msg {
     OpenAbout,
     CloseAbout,
     OpenConfigDir,
+    OpenManual,
     // Raccourcis, notifications
     ToastClose(u64),
     ToastTick,

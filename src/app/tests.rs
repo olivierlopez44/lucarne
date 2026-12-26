@@ -7,6 +7,9 @@ use lucarne::remote::{connect, trust_host};
 #[path = "../remote/testutil.rs"]
 mod testutil;
 
+#[path = "manuel.rs"]
+mod manuel;
+
 /// Isole la configuration et le dossier personnel (`~/.ssh/known_hosts`) dans
 /// un dossier temporaire : jamais ceux de l'utilisateur.
 fn app() -> App {

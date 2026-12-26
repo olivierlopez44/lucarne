@@ -70,6 +70,10 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 - **Sessions** : un bouton rouvre celles de la dernière fois, et une commande peut être lancée à chaque connexion.
 - **Historique** : les transferts annulés ou coupés y figurent aussi.
 
+**Nouveau dans la 0.8.0** :
+
+- **Manuel animé** : l'icône livre, en bas à gauche, ouvre un manuel qui montre chaque geste sur la vraie interface. Il marche sans Internet.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images

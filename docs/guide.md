@@ -1,6 +1,6 @@
 # Guide de Lucarne
 
-Le détail de chaque fonction. Pour une présentation rapide, voir le [README](../README.md).
+Le détail de chaque fonction. Pour une présentation rapide, voir le [README](../README.md). Pour apprendre par l'image, clique sur « Manuel » dans Lucarne (icône livre, en bas à gauche) : chaque geste y est montré en animation, sans connexion à Internet.
 
 ## Fonctions
 

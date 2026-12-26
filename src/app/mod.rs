@@ -355,7 +355,7 @@ impl App {
             | Msg::EditStop(..) => self.update_edit(msg),
             Msg::DragStart(..) | Msg::DragMove(..) | Msg::DragEnd | Msg::ToggleCompact | Msg::WindowResized(..)
             | Msg::ToggleLocal | Msg::ToggleTheme | Msg::PrefScale(..) | Msg::PrefTermFont(..) | Msg::OpenAbout
-            | Msg::CloseAbout | Msg::OpenConfigDir | Msg::ToastClose(..) | Msg::ToastTick | Msg::OpenHistory
+            | Msg::CloseAbout | Msg::OpenConfigDir | Msg::OpenManual | Msg::ToastClose(..) | Msg::ToastTick | Msg::OpenHistory
             | Msg::CloseHistory | Msg::HistoryQuery(..) | Msg::HistoryClear | Msg::PrefLogAuto(..)
             | Msg::PrefMonitor(..) | Msg::PrefLogDir(..) | Msg::PrefBrowseLogDir | Msg::PrefLogDirPicked(..)
             | Msg::OpenPrefs | Msg::ClosePrefs | Msg::PrefEditor(..) | Msg::PrefLocalShell(..) | Msg::PrefBrowseShell

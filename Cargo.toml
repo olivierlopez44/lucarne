@@ -1,6 +1,6 @@
 [package]
 name = "lucarne"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Terminal SSH et explorateur de fichiers pour cibles embarquées sans SFTP"
 license = "MIT"
@@ -64,6 +64,10 @@ zune-jpeg = "0.5"
 
 [dev-dependencies]
 async-trait = "0.1"
+# Images du manuel : voir src/app/manuel.rs.
+iced_test = "0.14"
+image = { version = "0.25", default-features = false, features = ["png"] }
+png = "0.18"
 ironrdp-server = { version = "0.15", default-features = false, features = ["helper", "rustls-ring"] }
 
 [build-dependencies]

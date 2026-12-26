@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Manuel de Lucarne</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fafafb, #131418);
+  --side: light-dark(#f1f2f5, #0e0f12);
+  --surface: light-dark(#ffffff, #1a1b20);
+  --line: light-dark(#e2e4e9, #25262d);
+  --text: light-dark(#1c1f25, #e4e5ea);
+  --muted: light-dark(#525864, #9ea1ad);
+  --accent: light-dark(#2866df, #8ab4ff);
+  --on-accent: light-dark(#ffffff, #0e0f12);
+  --warn: light-dark(#8f5f00, #f2c46d);
+}
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 24px; }
+body { margin: 0; display: grid; grid-template-columns: 268px minmax(0, 1fr); background: var(--bg); color: var(--text); font: 16px/1.6 Inter, "Segoe UI", system-ui, sans-serif; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Sommaire */
+nav { position: sticky; top: 0; height: 100vh; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding: 20px 14px 28px; background: var(--side); border-right: 1px solid var(--line); font-size: 14px; }
+nav summary { display: flex; align-items: center; gap: 10px; padding: 0 8px 8px; font-size: 15px; font-weight: 600; list-style: none; }
+nav summary::-webkit-details-marker { display: none; }
+nav h2 { margin: 18px 8px 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
+nav a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--text); text-decoration: none; }
+nav a:hover { background: var(--surface); }
+nav a[aria-current] { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+
+/* Contenu */
+main { padding: 48px max(24px, 4vw) 96px; }
+main > * { max-width: 960px; margin-inline: auto; }
+h1 { margin: 0; font-size: clamp(32px, 5vw, 46px); line-height: 1.1; letter-spacing: -.02em; }
+.lead { margin: 14px auto 28px; max-width: 960px; font-size: 18px; color: var(--muted); }
+main > h2 { margin-top: 96px; padding-top: 28px; border-top: 1px solid var(--line); font-size: 32px; line-height: 1.15; letter-spacing: -.015em; }
+section { padding-top: 36px; }
+section h3 { margin: 0 0 6px; font-size: 22px; line-height: 1.25; letter-spacing: -.01em; }
+section p, section li { max-width: 74ch; }
+section > p { margin: 0 0 16px; }
+section > h3 + .stage { margin-top: 16px; }
+ul { margin: 16px 0 0; padding-left: 20px; }
+li { margin: 6px 0; }
+li::marker { color: var(--accent); }
+code, kbd { font: .88em "JetBrains Mono", "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+code { padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--muted) 14%, transparent); }
+kbd { padding: 1px 6px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--surface); white-space: nowrap; }
+.note { margin-top: 16px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); border-radius: 8px; background: color-mix(in srgb, var(--warn) 8%, transparent); }
+table { width: 100%; margin-top: 16px; border-collapse: collapse; }
+td, th { padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font-size: 14px; font-weight: 500; color: var(--muted); }
+
+/* Films */
+figure { margin: 20px 0; }
+.stage { position: relative; overflow: hidden; aspect-ratio: 1200 / 740; border: 1px solid var(--line); border-radius: 10px; background: #0e0f12; box-shadow: 0 10px 30px rgb(0 0 0 / .18); }
+.cam { position: absolute; inset: 0; transform-origin: 0 0; }
+.cam > img, .cam > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.cursor { position: absolute; width: 0; height: 0; }
+.cursor svg { position: absolute; left: -2px; top: -1px; width: 20px; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); }
+.cursor i { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; border-radius: 50%; border: 3px solid #8ab4ff; opacity: 0; }
+.cursor b { position: absolute; left: 16px; top: 14px; padding: 4px 9px; border-radius: 6px; background: #8ab4ff; color: #0e0f12; font: 500 11px Inter, "Segoe UI", system-ui, sans-serif; white-space: nowrap; }
+.click i { animation: click .45s ease-out; }
+@keyframes click { from { transform: scale(.2); opacity: 1; } to { transform: scale(1.1); opacity: 0; } }
+.bar { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.bar button { cursor: pointer; border: 0; padding: 0; background: none; color: inherit; }
+.play { flex: none; width: 36px; height: 36px; border-radius: 50% !important; background: var(--accent) !important; }
+.play svg { display: block; width: 16px; margin: auto; fill: var(--on-accent); }
+.steps { flex: 1; display: flex; gap: 4px; }
+.steps button { flex: 1; height: 32px; display: grid; align-items: center; }
+.steps span { display: block; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--muted) 35%, transparent); }
+.steps button:hover span, .steps [aria-current] span { background: color-mix(in srgb, var(--muted) 60%, transparent); }
+.steps i { display: block; width: 0; height: 100%; background: var(--accent); }
+figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 500; }
+
+/* Fenêtre annotée */
+.pin { position: absolute; width: 28px; height: 28px; margin: -14px; display: grid; place-items: center; border-radius: 50%; background: #8ab4ff; color: #0e0f12; font-size: 14px; font-weight: 700; box-shadow: 0 0 0 4px rgb(138 180 255 / .25); }
+.zones { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 4px 28px; padding: 0; list-style: none; counter-reset: z; }
+.zones li { position: relative; padding-left: 36px; counter-increment: z; }
+.zones li::before { content: counter(z); position: absolute; left: 0; top: 3px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 700; }
+
+@media (max-width: 860px) {
+  body { display: block; }
+  nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 12px 16px; }
+  nav summary { padding: 6px 0; cursor: pointer; }
+  nav summary::after { content: "Sommaire"; margin-left: auto; font-weight: 500; color: var(--accent); }
+  main { padding: 28px 16px 64px; }
+  main > h2 { margin-top: 64px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .click i { animation: none; } }
+@media print { nav, .bar, .cursor { display: none; } body { display: block; } }
+</style>
+</head>
+<body>
+<nav aria-label="Sommaire">
+<details open>
+<summary>
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 17 6-5-6-5M13 18h6"/></svg>
+  Lucarne
+</summary>
+<h2>Démarrer</h2>
+<a href="#fenetre">La fenêtre</a>
+<a href="#connecter">Se connecter</a>
+<a href="#cle">Ne plus taper de mot de passe</a>
+<a href="#sessions">Ranger ses sessions</a>
+<a href="#reconnecter">Quand la connexion se coupe</a>
+<h2>Fichiers</h2>
+<a href="#envoyer">Envoyer</a>
+<a href="#recuperer">Récupérer</a>
+<a href="#transferts">Suivre les transferts</a>
+<a href="#naviguer">Naviguer et filtrer</a>
+<a href="#menu">Clic droit et droits</a>
+<a href="#editer">Modifier un fichier distant</a>
+<a href="#sudo">Dossiers réservés à root</a>
+<a href="#synchroniser">Synchroniser un dossier</a>
+<a href="#historique">Historique</a>
+<h2>Terminal</h2>
+<a href="#terminal">Copier, coller, chercher</a>
+<a href="#favoris">Commandes favorites</a>
+<a href="#diffuser">Plusieurs cibles à la fois</a>
+<a href="#performances">Performances de la cible</a>
+<a href="#journal">Journal de session</a>
+<a href="#local">Terminal local</a>
+<h2>Autres connexions</h2>
+<a href="#tunnels">Tunnels</a>
+<a href="#relais">Passer par un relais</a>
+<a href="#serie">Port série</a>
+<a href="#ecran">Écrans distants VNC et RDP</a>
+<h2>Réglages</h2>
+<a href="#theme">Thème et taille</a>
+<a href="#preferences">Préférences</a>
+<a href="#ssh">Dossier .ssh</a>
+<a href="#maj">Mises à jour</a>
+<h2>Aide-mémoire</h2>
+<a href="#raccourcis">Raccourcis clavier</a>
+<a href="#securite">Sécurité</a>
+<a href="#limites">Limites connues</a>
+</details>
+</nav>
+
+<main>
+<h1>Manuel de Lucarne</h1>
+<p class="lead">Un terminal SSH et un explorateur de fichiers sur la même connexion, sans rien installer sur la cible. Chaque film montre un geste&nbsp;: tu peux le mettre en pause ou cliquer sur une étape.</p>
+<figure data-film="glisser"><img src="films/glisser-1.png" alt="Un fichier du PC est glissé vers la cible, puis vérifié."><figcaption>Glisse un fichier du PC vers la cible&nbsp;: il est envoyé, puis vérifié.</figcaption></figure>
+
+<h2>Démarrer</h2>
+
+<section id="fenetre">
+<h3>La fenêtre</h3>
+<div class="stage"><div class="cam"><img src="films/glisser-1.png" alt="Fenêtre de Lucarne : sessions à gauche, fichiers au centre, terminal à droite.">
+<span class="pin" style="left:9.5%;top:72%">1</span><span class="pin" style="left:45%;top:3.2%">2</span><span class="pin" style="left:35%;top:42%">3</span><span class="pin" style="left:35%;top:83%">4</span><span class="pin" style="left:78%;top:50%">5</span><span class="pin" style="left:78%;top:92%">6</span><span class="pin" style="left:9.5%;top:90%">7</span></div></div>
+<ol class="zones">
+<li><b>Sessions</b>&nbsp;: tes cibles, rangées par groupe. Point vert&nbsp;: connectée.</li>
+<li><b>Onglets</b>&nbsp;: un par connexion.</li>
+<li><b>Fichiers de la cible</b></li>
+<li><b>Fichiers du PC</b></li>
+<li><b>Terminal</b> de la cible, avec tes commandes favorites au-dessus.</li>
+<li><b>Performances</b> de la cible. Un clic ouvre le détail.</li>
+<li><b>Outils</b>&nbsp;: thème, commandes favorites, dossier .ssh, historique, préférences, ce manuel, à propos.</li>
+</ol>
+<p style="margin-top:16px">Les séparations se déplacent à la souris, et Lucarne retient leur place. Survole un bouton pour savoir ce qu'il fait.</p>
+</section>
+
+<section id="connecter">
+<h3>Se connecter</h3>
+<p>Il suffit d'un serveur SSH sur la cible. Ni SFTP ni scp ne sont nécessaires.</p>
+<figure data-film="connecter"><img src="films/connecter-1.png" loading="lazy" alt="Création d'une session, puis première connexion."><figcaption>Crée une session, puis clique dessus pour te connecter.</figcaption></figure>
+<ul>
+<li>Le mot de passe est demandé une seule fois pour le terminal et les fichiers. Il reste en mémoire, jamais sur le disque.</li>
+<li><b>Empreinte</b>&nbsp;: elle prouve que tu parles à la bonne machine. Si elle change (carte reflashée, par exemple), Lucarne te prévient et un bouton remplace l'ancienne.</li>
+<li><b>Dossiers de départ</b>&nbsp;: règle-les dans la fiche, pour la cible et pour le PC. Par défaut, chaque session rouvre là où tu t'étais arrêté.</li>
+<li><b>Commande à la connexion</b>&nbsp;: par exemple <code>cd /opt/app &amp;&amp; tail -f app.log</code>. Elle est relancée après chaque reconnexion. Elle est enregistrée en clair&nbsp;: n'y mets pas de mot de passe.</li>
+</ul>
+</section>
+
+<section id="cle">
+<h3>Ne plus taper de mot de passe</h3>
+<p>Lucarne crée une clé SSH, l'installe sur la cible et vérifie qu'elle marche.</p>
+<figure data-film="cle"><img src="films/cle-1.png" loading="lazy" alt="Installation d'une clé SSH depuis la fiche de la session."><figcaption>Dans la fiche de la session&nbsp;: «&nbsp;Ne plus taper de mot de passe&nbsp;».</figcaption></figure>
+<ul>
+<li>La clé créée s'appelle <code>~/.ssh/lucarne_ed25519</code>. Si tu en as choisi une autre dans la fiche, c'est elle qui est installée.</li>
+<li>Le mot de passe sert une fois et n'est pas gardé.</li>
+</ul>
+</section>
+
+<section id="sessions">
+<h3>Ranger ses sessions</h3>
+<ul>
+<li><b>Favoris et groupes</b>&nbsp;: l'étoile place une session en haut. Le groupe se choisit dans la fiche, et se replie d'un clic.</li>
+<li><b>Rechercher</b>&nbsp;: <kbd>Ctrl+F</kbd>, sur le nom, l'adresse, l'utilisateur et le groupe.</li>
+<li><b>Au survol d'une session</b>&nbsp;: favori, nouvelle connexion, dupliquer, modifier, supprimer.</li>
+<li><b>Un deuxième onglet sur la même cible</b>&nbsp;: <kbd>Ctrl</kbd>+clic ou clic molette sur la session.</li>
+<li><b>Rouvrir la dernière fois</b>&nbsp;: au démarrage, un bouton rouvre les onglets qui étaient là à la fermeture. Rien ne se connecte sans ce clic.</li>
+<li><b>Importer</b>&nbsp;: «&nbsp;Nouvelle session&nbsp;», puis «&nbsp;Importer ~/.ssh/config&nbsp;». Tu peux recommencer&nbsp;: seules les nouvelles machines sont ajoutées. Ce qui ne marcherait pas est écarté et signalé.</li>
+</ul>
+</section>
+
+<section id="reconnecter">
+<h3>Quand la connexion se coupe</h3>
+<p>Redémarrage, câble débranché, flash&nbsp;: laisse faire, Lucarne revient tout seul.</p>
+<figure data-film="reconnecter"><img src="films/reconnecter-1.png" loading="lazy" alt="La cible redémarre et Lucarne se reconnecte."><figcaption>La carte redémarre, et la connexion revient sans rien taper.</figcaption></figure>
+<ul>
+<li>«&nbsp;Maintenant&nbsp;» essaie tout de suite, «&nbsp;Arrêter&nbsp;» abandonne.</li>
+<li>Les transferts en cours ou en attente sont abandonnés et signalés. Ils ne reprennent pas tout seuls.</li>
+</ul>
+</section>
+
+<h2>Fichiers</h2>
+
+<section id="envoyer">
+<h3>Envoyer</h3>
+<p>Quatre façons de faire&nbsp;: glisser depuis «&nbsp;Ce PC&nbsp;», glisser depuis l'Explorateur Windows, double-cliquer sur un fichier du PC, ou sélectionner puis «&nbsp;Envoyer&nbsp;».</p>
+<figure data-film="explorateur"><img src="films/explorateur-1.png" loading="lazy" alt="Zone de dépôt affichée sur les fichiers de la cible."><figcaption>Depuis l'Explorateur Windows, la zone de dépôt s'affiche.</figcaption></figure>
+<ul>
+<li>Les dossiers partent entiers, avec leurs sous-dossiers.</li>
+<li>Si le fichier existe déjà, Lucarne demande avant de le remplacer. Ses droits sont conservés&nbsp;: un script reste exécutable.</li>
+<li><b>Coupure ou disque plein</b>&nbsp;: l'ancien fichier reste entier. Le nouveau ne prend sa place qu'une fois arrivé en totalité.</li>
+<li><b>MD5</b>&nbsp;: comparé après chaque envoi. Si la cible n'a pas <code>md5sum</code>, l'envoi est signalé «&nbsp;non vérifié&nbsp;».</li>
+</ul>
+</section>
+
+<section id="recuperer">
+<h3>Récupérer</h3>
+<p>Dans l'autre sens, les fichiers arrivent dans le dossier du PC affiché en bas.</p>
+<figure data-film="recuperer"><img src="films/recuperer-1.png" loading="lazy" alt="Un dossier et un fichier de la cible sont récupérés ensemble."><figcaption>Sélectionne sur la cible, puis récupère le tout.</figcaption></figure>
+<ul>
+<li>Tu peux aussi double-cliquer sur un fichier, ou le glisser hors de la fenêtre, vers le bureau ou l'Explorateur.</li>
+<li>Si des fichiers existent déjà&nbsp;: «&nbsp;Tout remplacer&nbsp;», «&nbsp;Garder les miens&nbsp;» ou «&nbsp;Annuler&nbsp;».</li>
+<li>Un nom interdit sous Windows (<code>a:b.txt</code>) est adapté (<code>a_b.txt</code>), et le message de fin le dit.</li>
+<li>Les liens symboliques sont ignorés et comptés.</li>
+</ul>
+</section>
+
+<section id="transferts">
+<h3>Suivre les transferts</h3>
+<p>Lance-en autant que tu veux, sans attendre la fin du précédent.</p>
+<figure data-film="transferts"><img src="films/transferts-1.png" loading="lazy" alt="Liste de cinq transferts, dont trois en cours."><figcaption>Trois transferts à la fois, chacun avec sa progression.</figcaption></figure>
+</section>
+
+<section id="naviguer">
+<h3>Naviguer et filtrer</h3>
+<p>Double-clic pour ouvrir un dossier, <b>↑</b> pour remonter, ou tape le chemin dans la barre.</p>
+<figure data-film="filtrer"><img src="films/filtrer-1.png" loading="lazy" alt="Le filtre ne garde que les noms qui contiennent le texte tapé."><figcaption>Tape quelques lettres pour retrouver un fichier.</figcaption></figure>
+<ul>
+<li><b>Trier</b>&nbsp;: clique sur Nom, Taille ou Modifié. Un deuxième clic inverse l'ordre.</li>
+<li><b>Au clavier</b>&nbsp;: clique dans une liste, puis <kbd>↑</kbd> <kbd>↓</kbd> pour choisir, <kbd>Entrée</kbd> pour ouvrir, <kbd>Retour arrière</kbd> pour remonter. Attention&nbsp;: <kbd>Entrée</kbd> sur un fichier le transfère, comme un double-clic.</li>
+<li><b>Suivre le terminal</b>&nbsp;: avec cette option de la fiche, le panneau de la cible va dans le même dossier que ton <code>cd</code>.</li>
+<li>Un bouton de la barre d'outils masque ou affiche «&nbsp;Ce PC&nbsp;».</li>
+</ul>
+</section>
+
+<section id="menu">
+<h3>Clic droit et droits</h3>
+<p>Le clic droit donne toutes les actions, des deux côtés.</p>
+<figure data-film="menu"><img src="films/menu-1.png" loading="lazy" alt="Menu du clic droit sur un fichier, puis champ des droits."><figcaption>Clic droit sur un fichier de la cible.</figcaption></figure>
+<ul>
+<li>Sur la cible, <kbd>F2</kbd> renomme et <kbd>Suppr</kbd> supprime, avec confirmation.</li>
+<li>Côté PC&nbsp;: envoyer, ouvrir, afficher dans l'explorateur, copier le chemin.</li>
+</ul>
+</section>
+
+<section id="editer">
+<h3>Modifier un fichier distant</h3>
+<p>Travaille dans ton éditeur habituel&nbsp;: chaque enregistrement repart sur la cible.</p>
+<figure data-film="editer"><img src="films/editer-1.png" loading="lazy" alt="Un fichier de la cible est modifié sur le PC et renvoyé."><figcaption>Clic droit, puis «&nbsp;Modifier sur le PC&nbsp;».</figcaption></figure>
+<ul>
+<li>L'éditeur se choisit dans les <a href="#preferences">préférences</a>&nbsp;: VS Code, Notepad++…</li>
+<li><b>«&nbsp;Non envoyé&nbsp;»</b>&nbsp;: ta dernière modification n'est pas sur la cible. Enregistre de nouveau pour réessayer.</li>
+<li><b>Conflit</b>&nbsp;: «&nbsp;Ouvrir leur version&nbsp;» la récupère à côté de la tienne pour comparer. Ton prochain enregistrement passera sans redemander.</li>
+<li>Ferme Lucarne après ton éditeur&nbsp;: ce que tu enregistres ensuite n'est plus envoyé.</li>
+</ul>
+</section>
+
+<section id="sudo">
+<h3>Dossiers réservés à root</h3>
+<p>Pas besoin d'y penser à l'avance&nbsp;: en cas de refus, Lucarne propose sudo et recommence.</p>
+<figure data-film="sudo"><img src="films/sudo-1.png" loading="lazy" alt="Envoi refusé dans /etc, puis rejoué avec sudo."><figcaption>Un envoi refusé dans /etc, puis rejoué avec sudo.</figcaption></figure>
+<ul>
+<li>«&nbsp;Passer par sudo&nbsp;» vaut pour cette connexion, «&nbsp;Toujours pour cette session&nbsp;» le retient dans la fiche.</li>
+<li>Marche aussi pour récupérer, modifier, renommer, créer un dossier, changer les droits ou supprimer. L'affichage d'un dossier, lui, n'utilise pas sudo.</li>
+</ul>
+</section>
+
+<section id="synchroniser">
+<h3>Synchroniser un dossier</h3>
+<p>N'envoie que ce qui a changé, du PC vers la cible, sous-dossiers compris.</p>
+<figure data-film="synchroniser"><img src="films/synchroniser-1.png" loading="lazy" alt="Comparaison de deux dossiers, puis envoi des différences."><figcaption>Compare, regarde la liste, puis envoie.</figcaption></figure>
+<p class="note"><b>Regarde la liste avant d'envoyer.</b> Un fichier modifié sur la cible compte aussi comme différent&nbsp;: il sera remplacé par celui du PC.</p>
+</section>
+
+<section id="historique">
+<h3>Historique</h3>
+<p>Pour savoir quelle version a été envoyée, où et quand.</p>
+<figure data-film="historique"><img src="films/historique-1.png" loading="lazy" alt="Liste des transferts passés, avec date, cible et MD5."><figcaption>Chaque transfert garde sa trace, y compris annulé ou coupé.</figcaption></figure>
+</section>
+
+<h2>Terminal</h2>
+
+<section id="terminal">
+<h3>Copier, coller, chercher</h3>
+<p>Le terminal s'utilise comme d'habitude, avec la recherche en plus.</p>
+<figure data-film="chercher"><img src="films/chercher-1.png" loading="lazy" alt="Recherche du mot warn dans le terminal."><figcaption>Cherche un mot dans tout ce qui s'est affiché.</figcaption></figure>
+<ul>
+<li><b>Copier et coller</b>&nbsp;: <kbd>Ctrl+Maj+C</kbd> et <kbd>Ctrl+Maj+V</kbd>, ou clic droit. <kbd>Ctrl+C</kbd> reste au shell.</li>
+<li><b>Tout effacer</b>&nbsp;: clic droit, pour l'écran et l'historique.</li>
+</ul>
+</section>
+
+<section id="favoris">
+<h3>Commandes favorites</h3>
+<p>Une commande que tu tapes souvent se lance par un bouton, une touche ou une abréviation.</p>
+<figure data-film="favoris"><img src="films/favoris-1.png" loading="lazy" alt="Commandes favorites lancées par un bouton, puis par une abréviation."><figcaption>Un clic, une touche ou deux lettres.</figcaption></figure>
+<figure data-film="creer_favori"><img src="films/creer_favori-1.png" loading="lazy" alt="Fiche d'une commande favorite."><figcaption>L'éclair, en bas à gauche, ouvre tes commandes.</figcaption></figure>
+<ul>
+<li><b>Touches possibles</b>&nbsp;: <kbd>F1</kbd> à <kbd>F12</kbd>, <kbd>Alt</kbd>+lettre ou <kbd>Ctrl+Maj</kbd>+lettre.</li>
+<li><b>Abréviation</b>&nbsp;: tape-la seule sur la ligne, puis <kbd>Entrée</kbd>. Après une flèche, <kbd>Tab</kbd> ou un collage, la ligne part telle quelle, par sécurité.</li>
+<li><b>À compléter</b>&nbsp;: décoche «&nbsp;Appuyer sur Entrée&nbsp;» et la commande est écrite sans être lancée.</li>
+<li><b>Modifier</b>&nbsp;: clic droit sur le bouton.</li>
+</ul>
+</section>
+
+<section id="diffuser">
+<h3>Plusieurs cibles à la fois</h3>
+<p>Une commande, tapée une fois, exécutée partout.</p>
+<figure data-film="diffuser"><img src="films/diffuser-1.png" loading="lazy" alt="La commande uptime est envoyée à quatre cibles."><figcaption>Ouvre un groupe, active la diffusion, tape ta commande.</figcaption></figure>
+<p class="note"><b>Tant que la diffusion est active</b>, tout ce que tu tapes ou colles dans le terminal affiché part aussi dans les onglets cochés.</p>
+</section>
+
+<section id="performances">
+<h3>Performances de la cible</h3>
+<figure data-film="performances"><img src="films/performances-1.png" loading="lazy" alt="Barre de performances, puis vue détaillée."><figcaption>Clique sur la barre, sous le terminal.</figcaption></figure>
+<ul>
+<li>Relevé toutes les 2&nbsp;secondes, pour l'onglet affiché seulement.</li>
+<li>Le processeur d'un processus est compté par cœur&nbsp;: 200&nbsp;% veut dire deux cœurs pleins.</li>
+<li>Se désactive dans les <a href="#preferences">préférences</a>.</li>
+</ul>
+</section>
+
+<section id="journal">
+<h3>Journal de session</h3>
+<p>Garde une trace écrite d'un essai, avec l'heure de chaque ligne.</p>
+<figure data-film="journal"><img src="films/journal-1.png" loading="lazy" alt="Enregistrement de la session dans un fichier."><figcaption>«&nbsp;Journal&nbsp;», au-dessus du terminal.</figcaption></figure>
+<ul>
+<li>Les fichiers sont dans <code>Documents/Lucarne/journaux</code>. L'icône dossier, à côté, l'ouvre.</li>
+<li>Les préférences permettent de changer ce dossier, ou d'enregistrer toutes les sessions automatiquement.</li>
+</ul>
+</section>
+
+<section id="local">
+<h3>Terminal local</h3>
+<p>Un shell de ton PC dans un onglet, pour compiler ou lancer un script sans changer de fenêtre.</p>
+<figure data-film="local"><img src="films/local-1.png" loading="lazy" alt="PowerShell dans un onglet de Lucarne."><figcaption>«&nbsp;Terminal local&nbsp;», en haut à droite, ou Ctrl+Maj+L.</figcaption></figure>
+<ul><li>PowerShell par défaut sous Windows. Les préférences acceptent aussi <code>cmd.exe</code>, <code>wsl.exe</code>, Git Bash…</li></ul>
+</section>
+
+<h2>Autres connexions</h2>
+
+<section id="tunnels">
+<h3>Tunnels</h3>
+<p>Ouvre l'interface web d'une carte dans ton navigateur, à travers SSH.</p>
+<figure data-film="tunnels"><img src="films/tunnels-1.png" loading="lazy" alt="Ajout d'un tunnel du port 8080 vers le port 80 de la cible."><figcaption>Un tunnel relie un port du PC à la cible.</figcaption></figure>
+<ul>
+<li>Avec une autre adresse que <code>127.0.0.1</code>, tu atteins une machine du réseau de la cible.</li>
+<li>Rouge&nbsp;: survole-le pour lire la cause. Un port déjà pris est réessayé toutes les 2&nbsp;secondes.</li>
+<li>Le port n'est ouvert que pour ton PC, pas pour le réseau.</li>
+</ul>
+</section>
+
+<section id="relais">
+<h3>Passer par un relais</h3>
+<p>La cible n'est joignable que depuis une autre machine&nbsp;? Crée une session pour cette machine. Puis, dans la fiche de la cible, choisis-la sous «&nbsp;Passer par un relais&nbsp;».</p>
+<ul>
+<li>Terminal, fichiers et reconnexion passent alors par elle. C'est l'équivalent de <code>ProxyJump</code>.</li>
+<li>Un seul relais par session. S'il manque, Lucarne ne se connecte jamais en direct.</li>
+</ul>
+</section>
+
+<section id="serie">
+<h3>Port série</h3>
+<p>Pour la console de démarrage, U-Boot, ou une carte sans réseau.</p>
+<figure data-film="serie"><img src="films/serie-1.png" loading="lazy" alt="Console de démarrage d'une carte sur un port série."><figcaption>Choisis l'adaptateur et la vitesse, puis connecte-toi.</figcaption></figure>
+<ul>
+<li>Pas de fichiers, de performances ni de diffusion sur un port série.</li>
+<li>Sous Linux, ton compte doit être dans le groupe <code>dialout</code>.</li>
+</ul>
+<p class="note">Testé avec un port simulé, pas encore avec une vraie carte.</p>
+</section>
+
+<section id="ecran">
+<h3>Écrans distants VNC et RDP</h3>
+<p>VNC pour un écran Linux ou embarqué, RDP pour le Bureau à distance de Windows ou <code>xrdp</code>.</p>
+<figure data-film="ecran"><img src="films/ecran-1.png" loading="lazy" alt="Connexion à un écran distant VNC."><figcaption>L'écran distant s'ouvre dans un onglet.</figcaption></figure>
+<ul>
+<li><b>Clavier</b>&nbsp;: clique dans l'écran pour le lui donner, ailleurs pour le reprendre. Ctrl+Alt+Suppr a son bouton.</li>
+<li><b>Presse-papiers</b>&nbsp;: «&nbsp;Envoyer le presse-papiers&nbsp;» donne le tien, «&nbsp;Copier&nbsp;» prend celui de la machine. Rien n'est échangé tout seul.</li>
+<li><b>VNC sans TLS</b>&nbsp;: possible après ton accord, mais l'écran et tes frappes circulent en clair.</li>
+<li><b>RDP</b>&nbsp;: l'utilisateur s'écrit <code>nom</code>, <code>DOMAINE\nom</code>, ou <code>.\nom</code> pour un compte de la machine. Il faut Windows Pro, Entreprise ou Serveur.</li>
+</ul>
+<p class="note">RDP est testé avec un serveur simulé, pas encore avec un vrai Windows.</p>
+</section>
+
+<h2>Réglages</h2>
+
+<section id="theme">
+<h3>Thème et taille</h3>
+<figure data-film="theme"><img src="films/theme-1.png" loading="lazy" alt="Passage au thème clair, puis barre des sessions réduite."><figcaption>Clair ou sombre, barre complète ou réduite.</figcaption></figure>
+<ul><li><kbd>Ctrl +</kbd> et <kbd>Ctrl −</kbd> changent la taille de l'interface, <kbd>Ctrl 0</kbd> la rétablit.</li></ul>
+</section>
+
+<section id="preferences">
+<h3>Préférences</h3>
+<figure data-film="preferences"><img src="films/preferences-1.png" loading="lazy" alt="Écran des préférences."><figcaption>Les réglages communs à toutes les sessions.</figcaption></figure>
+</section>
+
+<section id="ssh">
+<h3>Dossier .ssh</h3>
+<p>Gère les fichiers d'OpenSSH sans les ouvrir à la main.</p>
+<figure data-film="dossier_ssh"><img src="films/dossier_ssh-1.png" loading="lazy" alt="Hôtes connus et machines du fichier config."><figcaption>Hôtes connus et machines du fichier config.</figcaption></figure>
+<ul>
+<li>Le reste du fichier n'est pas touché, et une copie <code>.bak</code> est gardée.</li>
+<li>Dans la fiche d'une session, «&nbsp;Écrire dans ~/.ssh/config&nbsp;» fait marcher <code>ssh nom</code> dans tous les terminaux.</li>
+</ul>
+</section>
+
+<section id="maj">
+<h3>Mises à jour</h3>
+<p>Au démarrage, Lucarne cherche une nouvelle version sur GitHub et l'installe sans toucher à ta session. Elle sert au prochain démarrage, ou tout de suite avec le bouton du bandeau.</p>
+<ul>
+<li>À désactiver dans les préférences, où «&nbsp;Mettre à jour maintenant&nbsp;» reste disponible.</li>
+<li>Derrière un proxy, définis la variable <code>HTTPS_PROXY</code>.</li>
+</ul>
+</section>
+
+<h2>Aide-mémoire</h2>
+
+<section id="raccourcis">
+<h3>Raccourcis clavier</h3>
+<table>
+<thead><tr><th>Touche</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td><kbd>Ctrl+T</kbd></td><td>Nouvelle session</td></tr>
+<tr><td><kbd>Ctrl+Maj+L</kbd></td><td>Terminal local</td></tr>
+<tr><td><kbd>Ctrl+W</kbd></td><td>Fermer l'onglet</td></tr>
+<tr><td><kbd>Ctrl+Tab</kbd> <kbd>Ctrl+Maj+Tab</kbd></td><td>Onglet suivant, précédent</td></tr>
+<tr><td><kbd>Ctrl+F</kbd></td><td>Rechercher une session</td></tr>
+<tr><td><kbd>Ctrl+Maj+F</kbd></td><td>Rechercher dans le terminal</td></tr>
+<tr><td><kbd>Ctrl+Maj+C</kbd> <kbd>Ctrl+Maj+V</kbd></td><td>Copier, coller dans le terminal</td></tr>
+<tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Fichier précédent, suivant</td></tr>
+<tr><td><kbd>Entrée</kbd></td><td>Ouvrir le dossier, ou transférer le fichier</td></tr>
+<tr><td><kbd>Retour arrière</kbd></td><td>Dossier parent</td></tr>
+<tr><td><kbd>Ctrl+A</kbd></td><td>Tout sélectionner</td></tr>
+<tr><td><kbd>F2</kbd></td><td>Renommer (cible)</td></tr>
+<tr><td><kbd>Suppr</kbd></td><td>Supprimer la sélection (cible, avec confirmation)</td></tr>
+<tr><td><kbd>F5</kbd></td><td>Actualiser la cible et le PC</td></tr>
+<tr><td><kbd>Ctrl +</kbd> <kbd>Ctrl −</kbd> <kbd>Ctrl 0</kbd></td><td>Taille de l'interface</td></tr>
+<tr><td><kbd>Échap</kbd></td><td>Fermer ce qui est devant, sinon vider le filtre</td></tr>
+<tr><td><kbd>Tab</kbd> <kbd>Maj+Tab</kbd></td><td>Champ suivant, précédent</td></tr>
+</tbody>
+</table>
+<p class="note"><b>Quand tu tapes dans le terminal</b>, <kbd>Ctrl+T</kbd>, <kbd>Ctrl+W</kbd>, <kbd>Ctrl+F</kbd> et <kbd>Ctrl+A</kbd> vont au shell. Utilise <kbd>Ctrl+Maj+T</kbd> et <kbd>Ctrl+Maj+W</kbd>, qui marchent partout.</p>
+</section>
+
+<section id="securite">
+<h3>Sécurité</h3>
+<ul>
+<li>Les mots de passe restent en mémoire. Ils ne sont jamais écrits sur le disque ni sur une ligne de commande.</li>
+<li>L'identité de la cible est vérifiée à chaque connexion, relais compris.</li>
+<li>Les scripts et programmes ouverts par «&nbsp;Modifier sur le PC&nbsp;» ne sont pas exécutés&nbsp;: ils s'ouvrent dans un éditeur.</li>
+<li>Lucarne ne contacte que GitHub, pour ses mises à jour. Rien n'est envoyé sur toi ni sur tes cibles.</li>
+<li>Fermer pendant un transfert ou une modification non envoyée demande confirmation.</li>
+</ul>
+</section>
+
+<section id="limites">
+<h3>Limites connues</h3>
+<ul>
+<li><b>Synchronisation</b>&nbsp;: du PC vers la cible seulement, sans liste d'exclusions.</li>
+<li><b>Tunnels</b>&nbsp;: du PC vers la cible seulement.</li>
+<li><b>Port série</b>&nbsp;: pas de transfert de fichiers (XMODEM…). Un long collage peut perdre des caractères sur une cible lente.</li>
+<li><b>VNC et RDP</b>&nbsp;: ni son, ni transfert de fichiers.</li>
+<li><b>RDP</b>&nbsp;: pas de domaine qui impose Kerberos, ni de compte Microsoft Entra.</li>
+</ul>
+</section>
+</main>
+
+<script>
+const FILMS = {};
+{
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const PLAY = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg>';
+const PAUSE = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>';
+// Chaque image ne contient que ce qui change : on les empile ici, puis on réduit.
+// Une seule toile pour toute la page : elle pèse 14 Mo.
+const full = Object.assign(document.createElement('canvas'), { width: 2400, height: 1480 });
+let owner = '', drawn = 0;
+
+class Film {
+  constructor(fig) {
+    this.fig = fig;
+    this.name = fig.dataset.film;
+    const img = fig.querySelector('img');
+    const stage = document.createElement('div');
+    stage.className = 'stage';
+    stage.innerHTML = '<div class="cam"><canvas width="0" height="0" aria-hidden="true"></canvas><div class="cursor" aria-hidden="true"><i></i><svg viewBox="0 0 20 24"><path d="M2 1v18l5-4.500 3 7 3.500-1.500-3-7H17z" fill="#fff" stroke="#111" stroke-width="1.500"/></svg><b hidden></b></div></div>';
+    this.stage = stage;
+    this.cam = stage.firstChild;
+    this.cam.prepend(img);
+    this.canvas = this.cam.querySelector('canvas');
+    this.cursor = this.cam.querySelector('.cursor');
+    this.chip = this.cursor.querySelector('b');
+    this.cursor.hidden = true;
+    this.bar = document.createElement('div');
+    this.bar.className = 'bar';
+    this.bar.innerHTML = '<button class="play" type="button"></button><div class="steps"></div>';
+    this.button = this.bar.firstChild;
+    this.caption = fig.querySelector('figcaption');
+    fig.prepend(stage, this.bar);
+    this.t = 0;
+    this.step = -1;
+    this.wanted = !calm.matches; // ce que veut le lecteur ; joue si visible
+    this.button.onclick = stage.onclick = () => { this.wanted = !this.wanted; this.update(); };
+    this.update();
+  }
+
+  load() {
+    return this.loading ??= new Promise((ok, ko) => {
+      const s = Object.assign(document.createElement('script'), { src: `films/${this.name}.js`, onload: ok, onerror: ko });
+      document.head.append(s);
+    }).then(() => {
+      this.steps = FILMS[this.name];
+      let at = 0;
+      const groups = [];
+      this.steps.forEach((s, i) => {
+        s.at = at;
+        s.ms ??= Math.max(2600, 1300 + s.texte.length * 48);
+        if (i === this.steps.length - 1) s.ms += 1500;
+        at += s.ms;
+        const g = groups.at(-1);
+        if (g?.texte === s.texte) g.end = at; else groups.push({ texte: s.texte, at: s.at, end: at });
+      });
+      this.length = at;
+      this.groups = groups;
+      const list = this.bar.lastChild;
+      groups.forEach((g, i) => {
+        const b = Object.assign(document.createElement('button'), { type: 'button', title: g.texte, innerHTML: '<span><i></i></span>' });
+        b.setAttribute('aria-label', `Étape ${i + 1} sur ${groups.length} : ${g.texte}`);
+        b.onclick = () => { this.t = g.at; this.wanted = false; this.update(); this.show(); };
+        g.fill = b.querySelector('i');
+        g.button = b;
+        list.append(b);
+      });
+      return Promise.all(this.steps.map((s, i) => {
+        s.img = new Image();
+        s.img.src = `films/${this.name}-${i + 1}.png`;
+        return s.img.decode();
+      }));
+    }).then(() => { this.ready = true; });
+  }
+
+  // À l'approche : charger. Loin : rendre la mémoire de la toile.
+  near(yes) {
+    this.close = yes;
+    if (!yes) { this.canvas.width = this.canvas.height = 0; this.step = -1; return; }
+    this.load().then(() => { if (this.close) { this.show(); this.update(); } }, () => { this.bar.hidden = true; });
+  }
+
+  update() {
+    const run = this.wanted && this.visible && this.ready;
+    this.button.innerHTML = this.wanted ? PAUSE : PLAY;
+    this.button.setAttribute('aria-label', this.wanted ? 'Mettre en pause' : 'Lire');
+    if (run && !this.frame) {
+      let last = performance.now();
+      const tick = now => {
+        // L'heure de la première image peut précéder « last ».
+        this.t += Math.min(Math.max(now - last, 0), 100);
+        last = now;
+        if (this.t >= this.length) this.t = 0;
+        this.show();
+        this.frame = requestAnimationFrame(tick);
+      };
+      this.frame = requestAnimationFrame(tick);
+    } else if (!run && this.frame) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+  }
+
+  show() {
+    const n = this.steps.findLastIndex(s => this.t >= s.at);
+    const s = this.steps[n];
+    if (n !== this.step) {
+      const back = n < this.step || this.step < 0;
+      this.step = n;
+      this.paint(n);
+      const move = calm.matches || back ? 'none' : '';
+      this.cam.style.transition = move || 'transform .8s cubic-bezier(.4, 0, .2, 1)';
+      this.cursor.style.transition = move || 'left .7s cubic-bezier(.4, 0, .2, 1), top .7s cubic-bezier(.4, 0, .2, 1), scale .8s cubic-bezier(.4, 0, .2, 1)';
+      this.look(s);
+      this.cursor.hidden = false;
+      [this.cursor.style.left, this.cursor.style.top] = s.curseur.map(v => v + '%');
+      this.cursor.classList.remove('click');
+      this.chip.hidden = !s.glisse;
+      this.chip.textContent = s.glisse ?? '';
+      this.caption.textContent = s.texte;
+      for (const g of this.groups) g.texte === s.texte ? g.button.setAttribute('aria-current', 'step') : g.button.removeAttribute('aria-current');
+    }
+    if (s.clic && this.t > s.at + s.ms - 450) this.cursor.classList.add('click');
+    for (const g of this.groups) g.fill.style.width = Math.min(100, Math.max(0, (this.t - g.at) / (g.end - g.at) * 100)) + '%';
+  }
+
+  // Zoom autour du centre voulu, sans sortir de l'image. Plus fort sur un petit écran.
+  look(s) {
+    const z = s.zoom * (this.stage.clientWidth < 560 && s.zoom > 1 ? 1.5 : 1);
+    const [x, y] = s.centre.map(c => Math.min(0, Math.max(100 - 100 * z, 50 - z * c)));
+    this.cam.style.transform = `translate(${x}%, ${y}%) scale(${z})`;
+    this.cursor.style.scale = 1 / z;
+  }
+
+  paint(n) {
+    const f = full.getContext('2d');
+    if (owner !== this.name || drawn > n + 1) { owner = this.name; drawn = 0; }
+    for (; drawn <= n; drawn++) f.drawImage(this.steps[drawn].img, 0, 0);
+    const w = Math.min(2400, Math.round(this.stage.clientWidth * devicePixelRatio * 2.4));
+    if (this.canvas.width !== w) { this.canvas.width = w; this.canvas.height = Math.round(w * 1480 / 2400); }
+    const c = this.canvas.getContext('2d');
+    c.imageSmoothingQuality = 'high';
+    c.drawImage(full, 0, 0, this.canvas.width, this.canvas.height);
+  }
+}
+
+const films = new Map([...document.querySelectorAll('[data-film]')].map(f => [f, new Film(f)]));
+const near = new IntersectionObserver(l => l.forEach(e => films.get(e.target).near(e.isIntersecting)), { rootMargin: '1000px' });
+const seen = new IntersectionObserver(l => l.forEach(e => { const f = films.get(e.target); f.visible = e.isIntersecting; f.update(); }), { threshold: .5 });
+for (const f of films.keys()) { near.observe(f); seen.observe(f); }
+
+// Sommaire : replié sur petit écran, section lue mise en avant.
+const toc = document.querySelector('nav details'), small = matchMedia('(max-width: 860px)');
+const fold = () => { toc.open = !small.matches; };
+fold();
+small.addEventListener('change', fold);
+toc.querySelector('summary').onclick = e => { if (!small.matches) e.preventDefault(); };
+toc.addEventListener('click', e => { if (small.matches && e.target.closest('a')) toc.open = false; });
+const links = new Map([...toc.querySelectorAll('a')].map(a => [a.hash.slice(1), a]));
+const spy = new IntersectionObserver(l => l.forEach(e => {
+  if (!e.isIntersecting) return;
+  for (const a of links.values()) a.removeAttribute('aria-current');
+  links.get(e.target.id).setAttribute('aria-current', 'true');
+}), { rootMargin: '-20% 0px -75%' });
+for (const s of document.querySelectorAll('section')) spy.observe(s);
+}
+</script>
+</body>
+</html>

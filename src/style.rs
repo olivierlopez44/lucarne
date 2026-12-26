@@ -272,6 +272,7 @@ pub mod ic {
     pub const FOLDER_SYNC: char = '\u{e4c9}';
     pub const MONITOR: char = '\u{e11d}';
     pub const TUNNEL: char = '\u{e417}';
+    pub const BOOK: char = '\u{e05f}';
 }
 
 /// Icône et couleur d'un fichier selon son type.

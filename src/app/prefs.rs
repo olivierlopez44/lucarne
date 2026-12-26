@@ -75,6 +75,15 @@ impl App {
                     return open_path(dir);
                 }
             }
+            Msg::OpenManual => {
+                return Task::perform(
+                    async {
+                        let open = || opener::open(local::manual().map_err(|e| e.to_string())?).map_err(|e| e.to_string());
+                        tokio::task::spawn_blocking(open).await.map_err(|e| e.to_string())?
+                    },
+                    |r: Result<(), String>| r.map_or_else(|e| Msg::EditOpened(Err(e)), |()| Msg::Noop),
+                );
+            }
             Msg::ToastClose(id) => self.toasts.retain(|t| t.id != id),
             Msg::ToastTick => {
                 self.toasts.retain(|t| t.at.elapsed() < if t.error { Duration::from_secs(9) } else { Duration::from_secs(4) });

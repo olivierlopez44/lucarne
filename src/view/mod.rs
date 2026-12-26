@@ -253,6 +253,7 @@ impl App {
                         .style(st::outline)
                         .padding([8, 14])
                         .on_press(Msg::OpenLocalTerm),
+                    button(row![icon(ic::BOOK).size(14), text("Manuel").size(13)].spacing(8)).style(st::outline).padding([8, 14]).on_press(Msg::OpenManual),
                 ]
                 .spacing(8),
             ]
