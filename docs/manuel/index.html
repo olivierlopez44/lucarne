@@ -110,6 +110,7 @@ figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 5
 <h2>Fichiers</h2>
 <a href="#envoyer">Envoyer</a>
 <a href="#recuperer">Récupérer</a>
+<a href="#copier">D'une cible à l'autre</a>
 <a href="#transferts">Suivre les transferts</a>
 <a href="#naviguer">Naviguer et filtrer</a>
 <a href="#menu">Clic droit et droits</a>
@@ -231,6 +232,17 @@ figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 5
 <li>Si des fichiers existent déjà&nbsp;: «&nbsp;Tout remplacer&nbsp;», «&nbsp;Garder les miens&nbsp;» ou «&nbsp;Annuler&nbsp;».</li>
 <li>Un nom interdit sous Windows (<code>a:b.txt</code>) est adapté (<code>a_b.txt</code>), et le message de fin le dit.</li>
 <li>Les liens symboliques sont ignorés et comptés.</li>
+</ul>
+</section>
+
+<section id="copier">
+<h3>D'une cible à l'autre</h3>
+<p>Un fichier compilé sur un serveur va directement sur la carte, sans copie sur ton PC. Il suffit que les deux soient connectés dans Lucarne.</p>
+<figure data-film="copier"><img src="films/copier-1.png" loading="lazy" alt="Une image compilée sur un PC de build est copiée sur une carte."><figcaption>Clic droit, puis «&nbsp;Envoyer vers…&nbsp;».</figcaption></figure>
+<ul>
+<li>Le fichier arrive dans le dossier affiché de l'autre onglet, vérifié par MD5.</li>
+<li>S'il existe déjà, Lucarne demande avant de le remplacer. sudo est proposé si besoin.</li>
+<li>Fichiers seulement&nbsp;: pour un dossier, récupère-le sur le PC puis envoie-le.</li>
 </ul>
 </section>
 

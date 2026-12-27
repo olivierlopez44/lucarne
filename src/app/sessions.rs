@@ -152,7 +152,7 @@ fn at_risk(tab: &Tab) -> Option<String> {
     if !waiting.is_empty() {
         v.push(format!("{} transfert(s) en attente", waiting.len()));
     }
-    if !tab.files.upload_ask.is_empty() {
+    if !tab.files.to_replace().is_empty() {
         v.push("envoi en attente de réponse".into());
     }
     v.extend(unsent_edits(tab).into_iter().map(|e| format!("modification non envoyée, gardée ici : {}", e.display())));
@@ -164,7 +164,15 @@ impl App {
     pub(crate) fn closing_risks(&self) -> Vec<String> {
         let tabs = self.tabs.iter().filter(|t| !matches!(self.closing, Some(Closing::Tab(id)) if id != t.id)).filter_map(at_risk);
         let form = !matches!(self.closing, Some(Closing::Tab(_))) && self.form_changed();
-        tabs.chain(form.then(|| "fiche modifiée, pas encore enregistrée".into())).collect()
+        tabs.chain(self.copies_from_closing()).chain(form.then(|| "fiche modifiée, pas encore enregistrée".into())).collect()
+    }
+
+    /// Copies vers d'autres onglets, lues sur la connexion de celui qu'on ferme.
+    fn copies_from_closing(&self) -> Vec<String> {
+        let Some(Closing::Tab(id)) = self.closing else { return vec![] };
+        let Some(source) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.files.remote()) else { return vec![] };
+        let reads = |j: &&Job| matches!(&j.work, Work::Copy { from, .. } if Arc::ptr_eq(&from.remote, &source));
+        self.tabs.iter().flat_map(|t| t.files.jobs.iter().filter(reads).map(|j| format!("{} : copie depuis cet onglet ({})", t.session.label(), j.work.label()))).collect()
     }
 
     fn close_tab(&mut self, i: usize) {
@@ -363,11 +371,12 @@ impl App {
             }
             Msg::CloseTab(i) => {
                 let Some(tab) = self.tabs.get(i) else { return Task::none() };
-                if at_risk(tab).is_some() {
-                    self.closing = Some(Closing::Tab(tab.id));
-                    return self.unfocus();
-                } else {
+                self.closing = Some(Closing::Tab(tab.id));
+                if self.closing_risks().is_empty() {
+                    self.closing = None;
                     self.close_tab(i);
+                } else {
+                    return self.unfocus();
                 }
             }
             Msg::CloseWindow => {

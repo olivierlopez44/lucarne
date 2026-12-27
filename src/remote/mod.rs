@@ -21,6 +21,7 @@ use md5::{Digest, Md5};
 pub use iced_term::RemoteInput;
 
 mod archive;
+mod between;
 mod cwd;
 mod hosts;
 mod keys;
@@ -31,6 +32,7 @@ mod transfer;
 mod tunnel;
 
 pub use archive::unpack_script;
+pub use between::{Origin, base_name, copy_between};
 pub use cwd::shell_cwd_script;
 pub use hosts::{KnownHost, find_known_hosts, learn_known_hosts_in, list_known_hosts, remove_known_host, trust_host, replace_host_key, replace_host_key_in};
 pub use keys::{ensure_key, install_key_script, install_key};
@@ -142,9 +144,11 @@ pub enum Transfer {
     Denied(Denied),
     /// sudo demande un mot de passe (ou il est faux).
     SudoPassword,
-    /// MD5 d'un fichier envoyé (chemin du PC), avant `Finished`, pour
+    /// MD5 d'un fichier envoyé (chemin d'origine), avant `Finished`, pour
     /// l'historique et la détection des conflits d'édition.
     Hashed(PathBuf, String),
+    /// Copie d'une cible à l'autre : tailles relevées au départ.
+    Sizes(Vec<u64>),
 }
 
 /// Diagnostic d'un refus d'écriture.
@@ -826,6 +830,31 @@ mod tests {
         // Une commande refusée par la cible est une erreur, pas une attente sans fin.
         let e = soon(r.exec_text(&"x".repeat(10_000))).await.unwrap_err();
         assert!(e.contains("refusé"), "{e}");
+    }
+
+    /// Copie entre deux cibles : l'erreur dit laquelle a échoué, et un refus de
+    /// lecture ne propose pas sudo à l'arrivée.
+    #[tokio::test]
+    async fn copie_entre_cibles_erreurs_du_bon_cote() {
+        let (build, _) = fake_target().await;
+        let (banc, cmds) = fake_target().await;
+        let copy = |file: &str| {
+            let from = Origin { remote: build.clone(), name: "Build".into(), sudo: Sudo::default(), paths: vec![format!("/opt/{file}")] };
+            copy_between(banc.clone(), from, "/tmp".into(), Sudo::default())
+        };
+        let end = last(copy("secret")).await;
+        assert!(matches!(&end, Transfer::Finished(Err(e)) if e.starts_with("secret : lecture refusée sur Build")), "{end:?}");
+
+        cmds.lock().unwrap().clear();
+        let all: Vec<Transfer> = soon(copy("image").collect()).await;
+        assert!(matches!(&all[0], Transfer::Sizes(v) if v == &[5]), "{all:?}");
+        assert!(matches!(all.last(), Some(Transfer::Finished(Err(e))) if e.contains("image : ") && e.contains("No space left")), "{all:?}");
+        assert!(cmds.lock().unwrap().iter().any(|c| c.contains("d='/tmp/image'") && c.contains("-eq 5 ]")), "taille relevée sur la source");
+
+        build.close().await;
+        soon(async { while !build.is_closed() { tokio::time::sleep(Duration::from_millis(10)).await } }).await;
+        let end = last(copy("image")).await;
+        assert!(matches!(&end, Transfer::Finished(Err(e)) if e.contains("Build n'est plus connecté")), "{end:?}");
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ pub(crate) fn temp_dir(name: &str) -> PathBuf {
 /// refuse le mot de passe et en attend un autre. Le shell renvoie ce qu'on tape ;
 /// le compte `questions` n'accepte le mot de passe qu'en réponse à une question ;
 /// un dossier contient `reste` et `parti`, supprimé pendant la récupération.
+/// Pour les copies vers une autre cible, `image` contient `hello` et `secret` est illisible.
 #[derive(Clone, Default)]
 struct FakeTarget {
     cmds: Arc<Mutex<Vec<String>>>,
@@ -69,6 +70,14 @@ impl server::Handler for FakeTarget {
         if cmd.contains("cat; }") || cmd.contains("sudo -S") {
             self.running.insert(ch, cmd);
             return Ok(());
+        }
+        if cmd.contains("stat -L -c %s") {
+            s.data(ch, b"5\n".to_vec())?;
+        } else if cmd.contains("cat -- ") && cmd.contains("/image") {
+            s.data(ch, b"hello".to_vec())?;
+        } else if cmd.contains("cat -- ") && cmd.contains("/secret") {
+            s.extended_data(ch, 1, &b"cat: can't open '/opt/secret': Permission denied\n"[..])?;
+            return Self::end(ch, 1, s);
         }
         let gone = |what: &str| format!("{what}: can't open './parti': No such file or directory\n").into_bytes();
         if cmd.contains("find . -type d") {

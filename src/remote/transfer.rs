@@ -72,8 +72,36 @@ pub fn upload(remote: Arc<Remote>, local: PathBuf, remote_dir: String, sudo: Sud
 /// destination, en reprenant droits et propriétaire du fichier remplacé (ou
 /// le propriétaire du dossier pour un nouveau fichier).
 pub fn upload_many(remote: Arc<Remote>, locals: Vec<PathBuf>, remote_dir: String, sudo: Sudo) -> impl Stream<Item = Transfer> {
+    put(remote, Source::Pc(locals), remote_dir, sudo)
+}
+
+/// D'où vient ce qu'on envoie.
+pub(super) enum Source {
+    Pc(Vec<PathBuf>),
+    /// Une autre cible.
+    Target(Origin),
+}
+
+impl Source {
+    fn names(&self) -> Result<Vec<String>, String> {
+        match self {
+            Source::Pc(locals) => locals.iter().map(|l| file_name(l)).collect(),
+            Source::Target(o) => Ok(o.paths.iter().map(|p| base_name(p).to_string()).collect()),
+        }
+    }
+
+    async fn send(&self, remote: &Remote, remote_dir: &str, out: &Out) -> Result<String, String> {
+        match self {
+            Source::Pc(locals) => upload_inner(remote, locals, remote_dir, out).await,
+            Source::Target(o) => o.send(remote, remote_dir, out).await,
+        }
+    }
+}
+
+/// Envoi vers `remote_dir`, quelle que soit la source (voir [`upload_many`]).
+pub(super) fn put(remote: Arc<Remote>, source: Source, remote_dir: String, sudo: Sudo) -> impl Stream<Item = Transfer> {
     iced::stream::channel(64, async move |mut out| {
-        let msg = match upload_any(&remote, &locals, &remote_dir, &sudo, &out).await {
+        let msg = match upload_any(&remote, &source, &remote_dir, &sudo, &out).await {
             Ok(m) => Transfer::Finished(Ok(m)),
             Err(OpError::Denied(d)) => Transfer::Denied(d),
             Err(OpError::SudoPassword) => Transfer::SudoPassword,
@@ -126,19 +154,19 @@ pub(super) async fn check_writable(remote: &Remote, dir: &str) -> Result<(), OpE
     }
 }
 
-async fn upload_any(remote: &Arc<Remote>, locals: &[PathBuf], remote_dir: &str, sudo: &Sudo, out: &Out) -> Result<String, OpError> {
+async fn upload_any(remote: &Arc<Remote>, source: &Source, remote_dir: &str, sudo: &Sudo, out: &Out) -> Result<String, OpError> {
     if !sudo.enabled {
         check_writable(remote, remote_dir).await?;
-        return match upload_inner(remote, locals, remote_dir, out).await {
+        return match source.send(remote, remote_dir, out).await {
             // Refus plus loin que le dossier vérifié (sous-dossier, lien symbolique).
             Err(e) if is_denied(&e) => Err(OpError::Denied(remote.diagnose(remote_dir).await)),
             r => Ok(r?),
         };
     }
 
-    let names = locals.iter().map(|l| file_name(l)).collect::<Result<Vec<_>, _>>()?;
+    let names = source.names()?;
     let (guard, tmp_dir) = TmpDir::create(remote).await?;
-    let sent = match upload_inner(remote, locals, &tmp_dir, out).await {
+    let sent = match source.send(remote, &tmp_dir, out).await {
         Ok(m) => m,
         Err(e) => {
             guard.remove().await;
@@ -311,7 +339,7 @@ pub(super) fn walk_local(root: &std::path::Path) -> Result<(Vec<String>, Vec<Loc
 }
 
 /// Résultat de la vérification MD5 d'un fichier envoyé.
-enum Check {
+pub(super) enum Check {
     Verified,
     /// La cible n'a pas `md5sum`.
     Unverified,
@@ -320,11 +348,16 @@ enum Check {
 /// Envoie un fichier dans `dest` (via `.lucarne-part`), avec MD5 calculé à la volée
 /// puis comparé à `md5sum` sur la cible. Renvoie le MD5 local.
 async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: &Meter) -> Result<(String, Check), String> {
-    let name = dest.rsplit('/').next().unwrap_or(dest).to_string();
     let err = |e: std::io::Error| format!("{} : {e}", local.display());
     let file = tokio::fs::File::open(local).await.map_err(err)?;
     let size = file.metadata().await.map_err(err)?.len();
-    let mut file = file.take(size); // un fichier qui grossit pendant l'envoi : on s'arrête là
+    send_stream(remote, file, size, dest, meter).await
+}
+
+/// Comme `send_file`, pour les `size` octets lus dans `from`.
+pub(super) async fn send_stream(remote: &Remote, from: impl tokio::io::AsyncRead + Unpin, size: u64, dest: &str, meter: &Meter) -> Result<(String, Check), String> {
+    let name = base_name(dest);
+    let mut from = from.take(size); // un fichier qui grossit pendant l'envoi : on s'arrête là
     // Écriture à côté puis renommage (le fichier n'apparaît qu'une fois complet).
     // Si le fichier existait, on reprend ses droits (ex. +x d'un binaire ou d'un script).
     let mut ch = remote.exec(&upload_cmd(dest, size)).await?;
@@ -332,7 +365,7 @@ async fn send_file(remote: &Remote, local: &std::path::Path, dest: &str, meter: 
     let mut buf = vec![0u8; CHUNK];
     let mut hasher = Md5::new();
     loop {
-        let n = file.read(&mut buf).await.map_err(|e| e.to_string())?;
+        let n = from.read(&mut buf).await.map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
@@ -531,7 +564,7 @@ async fn fetch(remote: &Remote, remote_path: &str, local: &std::path::Path, sudo
 }
 
 /// Fichier supprimé entre le listage et sa lecture.
-const GONE: &str = "No such file or directory";
+pub(super) const GONE: &str = "No such file or directory";
 
 impl Remote {
     /// Arborescence d'un dossier (via sudo si demandé, pour les dossiers

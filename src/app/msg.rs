@@ -159,6 +159,8 @@ pub(crate) enum Msg {
     DownloadToDir(u64, Vec<PendingDownload>),
     /// Onglet, transfert de la liste, avancement.
     Transfer(u64, u64, Transfer),
+    /// Copier la sélection de la cible affichée vers la cible d'un autre onglet.
+    SendToTab(u64),
     /// Lance ce qui attend dans la liste de cet onglet.
     StartJobs(u64),
     RowPress(Pane, String),

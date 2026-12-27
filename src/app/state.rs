@@ -227,6 +227,8 @@ pub(crate) struct Files {
     /// Envois qui remplaceraient un élément de la cible (dossier affiché au
     /// moment du choix, élément du PC) : on demande d'abord.
     pub(crate) upload_ask: Vec<(String, PathBuf)>,
+    /// Idem pour des copies venues d'un autre onglet.
+    pub(crate) copy_ask: Vec<Work>,
     pub(crate) status: String,
     // Panneau PC
     pub(crate) local_dir: PathBuf,
@@ -347,6 +349,12 @@ impl Files {
     pub(crate) fn keep_shown_selected(&mut self, pane: Pane) {
         let shown: std::collections::HashSet<String> = self.shown(pane).into_iter().map(|e| e.name.clone()).collect();
         self.selection(pane).0.retain(|n| shown.contains(n));
+    }
+    /// Noms des éléments de la cible qu'on demande avant de remplacer.
+    pub(crate) fn to_replace(&self) -> Vec<String> {
+        let sent = self.upload_ask.iter().filter_map(|(_, p)| Some(p.file_name()?.to_string_lossy().into_owned()));
+        let copied = self.copy_ask.iter().flat_map(|w| if let Work::Copy { from, .. } = w { from.paths.as_slice() } else { &[] });
+        sent.chain(copied.map(|p| remote::base_name(p).to_string())).collect()
     }
     /// L'entrée sélectionnée, s'il y en a exactement une.
     pub(crate) fn selected_entry(&self) -> Option<&Entry> {

@@ -218,7 +218,7 @@ impl App {
                             return iced::widget::operation::focus(sudo_id());
                         }
                     }
-                    Transfer::Progress { .. } => {}
+                    Transfer::Progress { .. } | Transfer::Sizes(_) => {}
                 }
             }
             Msg::EditChecked(id, local, theirs) => {

@@ -1801,6 +1801,53 @@ async fn fichiers_choisis_pour_un_onglet_vont_dans_cet_onglet() {
     assert_eq!((a.tabs[0].files.jobs.len(), a.tabs[1].files.jobs.len()), (0, 0));
 }
 
+/// « Envoyer vers » un autre onglet : l'arrivée s'affiche, demande avant de
+/// remplacer, et fermer la source prévient.
+#[tokio::test(flavor = "multi_thread")]
+async fn copie_vers_un_autre_onglet() {
+    let mut a = app();
+    let build = on_target(&mut a).await;
+    connected(&mut a);
+    let banc = a.tabs[1].id;
+    a.tabs[1].files.conn = Conn::Ready(testutil::fake_target().await.0);
+    let _ = a.update(Msg::SelectTab(0));
+    let f = &mut a.tabs[0].files;
+    f.cwd = "/work/images".into();
+    f.entries = entries(&["a.img", "b.img", "rep"]);
+    f.entries[2].is_dir = true;
+    f.selected = vec!["a.img".into(), "b.img".into()];
+    a.tabs[1].files.cwd = "/tmp".into();
+    a.tabs[1].files.entries = entries(&["b.img"]);
+    let _ = a.update(Msg::FileMenuOpen(Pane::Remote, "a.img".into()));
+    let _ = a.view();
+
+    let _ = a.update(Msg::SendToTab(banc));
+    assert_eq!((a.active, a.tabs[0].files.jobs.len()), (Some(1), 0), "l'arrivée s'affiche");
+    assert_eq!(jobs(&a.tabs[1].files), [("→ a.img".to_string(), true)]);
+    assert_eq!(a.tabs[1].files.to_replace(), ["b.img"], "existe déjà : on demande");
+    let _ = a.view();
+    let _ = a.update(Msg::UploadReplace(true));
+    assert_eq!(jobs(&a.tabs[1].files), [("→ a.img".to_string(), true), ("→ b.img".to_string(), true)]);
+    assert!(a.tabs[1].files.to_replace().is_empty());
+
+    // Fermer la source couperait les copies.
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!((a.tabs.len(), a.closing), (2, Some(Closing::Tab(build))));
+    assert!(a.closing_risks().iter().any(|r| r.contains("copie depuis cet onglet (→ a.img)")), "{:?}", a.closing_risks());
+    let _ = a.update(Msg::CloseConfirm(false));
+
+    // Historique : chemin d'arrivée, taille relevée au départ et MD5.
+    let job = a.tabs[1].files.jobs[0].id;
+    for t in [Transfer::Sizes(vec![42]), Transfer::Hashed("/work/images/a.img".into(), "0123".into()), Transfer::Finished(Ok("ok".into()))] {
+        let _ = a.update(Msg::Transfer(banc, job, t));
+    }
+    let h = &a.history[0];
+    assert_eq!((h.kind.as_str(), h.remote_path.as_str(), h.size, h.md5.as_deref(), h.ok), ("envoi", "/tmp/a.img", 42, Some("0123"), true));
+    let _ = a.update(Msg::TransferCancel(None));
+    let _ = a.update(Msg::CloseTab(0));
+    assert_eq!(a.tabs.len(), 1, "plus rien ne lit cet onglet");
+}
+
 #[test]
 fn renommer_vise_le_fichier_de_depart() {
     let mut a = app();

@@ -345,7 +345,7 @@ impl App {
             | Msg::Download | Msg::DownloadTo(..) | Msg::DownloadToDir(..) | Msg::Transfer(..)
             | Msg::DownloadInto(..) | Msg::OverwriteAll | Msg::OverwriteSkip | Msg::OverwriteCancel | Msg::UploadReplace(..) | Msg::TransferCancel(..)
             | Msg::SyncCompare | Msg::SyncReady(..) | Msg::SyncSend | Msg::SyncCancel
-            | Msg::StartJobs(..) | Msg::DragOutDone(..) => self.update_transfers(msg),
+            | Msg::SendToTab(..) | Msg::StartJobs(..) | Msg::DragOutDone(..) => self.update_transfers(msg),
             Msg::EditRemote
             | Msg::EditOpened(..)
             | Msg::EditTransfer(..)

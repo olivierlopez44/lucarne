@@ -13,6 +13,9 @@ const MAX_RUNNING: usize = 3;
 pub(crate) enum Work {
     /// Éléments du PC vers le dossier `dir` de la cible.
     Upload { dir: String, paths: Vec<PathBuf> },
+    /// Fichiers de la cible d'un autre onglet vers le dossier `dir` de celle-ci.
+    /// `sizes` : dans l'ordre des chemins, vide avant le départ.
+    Copy { dir: String, from: remote::Origin, sizes: Vec<u64> },
     Download(Vec<PendingDownload>),
     Sync(remote::Plan),
     /// « Modifier sur le PC » : copie à ouvrir dans l'éditeur.
@@ -27,6 +30,10 @@ impl Work {
             Work::Upload { paths, .. } => match paths.as_slice() {
                 [one] => format!("↑ {}", file_name(one)),
                 many => format!("↑ {} éléments", many.len()),
+            },
+            Work::Copy { from, .. } => match from.paths.as_slice() {
+                [one] => format!("→ {}", remote::base_name(one)),
+                many => format!("→ {} fichiers", many.len()),
             },
             Work::Download(items) => match items.as_slice() {
                 [one] if one.is_dir => format!("↓ {}/", one.name),
@@ -43,6 +50,7 @@ impl Work {
     fn touches(&self) -> HashSet<String> {
         match self {
             Work::Upload { dir, paths } => paths.iter().flat_map(|p| [on_pc(p), on_target(&remote::join(dir, &file_name(p)))]).collect(),
+            Work::Copy { dir, from, .. } => from.paths.iter().map(|p| on_target(&remote::join(dir, remote::base_name(p)))).collect(),
             Work::Download(items) | Work::DragOut { items, .. } => items.iter().flat_map(|d| [on_pc(&d.local), on_target(&d.remote)]).collect(),
             Work::Sync(p) => HashSet::from([on_pc(&p.local), on_target(&p.remote)]),
             Work::Edit { remote, local, .. } => HashSet::from([on_pc(local), on_target(remote)]),
@@ -167,6 +175,7 @@ pub(super) fn start_jobs(tab: &mut Tab) -> Task<Msg> {
         let msg = move |x| Msg::Transfer(tab_id, id, x);
         let task = match &job.work {
             Work::Upload { dir, paths } => Task::run(remote::upload_many(r.clone(), paths.clone(), dir.clone(), sudo.clone()), msg),
+            Work::Copy { dir, from, .. } => Task::run(remote::copy_between(r.clone(), from.clone(), dir.clone(), sudo.clone()), msg),
             Work::Sync(p) => Task::run(remote::send_changes(r.clone(), p.clone(), sudo.clone()), msg),
             Work::Edit { remote, local, size } => Task::run(remote::download(r.clone(), remote.clone(), *size, local.clone(), sudo.clone()), msg),
             Work::Download(items) | Work::DragOut { items, .. } => {
@@ -217,6 +226,21 @@ fn pick_uploads(tab: &mut Tab, paths: Vec<PathBuf>) {
     queue_uploads(tab, go.into_iter().map(|p| (cwd.clone(), p)));
 }
 
+/// Fichiers d'un autre onglet à copier dans le dossier affiché de la cible ; on
+/// demande d'abord pour ceux qui en remplaceraient un.
+fn pick_copy(tab: &mut Tab, from: remote::Origin) {
+    let f = &mut tab.files;
+    if f.remote().is_none() {
+        f.status = "Erreur : pas connecté".into();
+        return;
+    }
+    let exists = |p: &String| f.entries.iter().any(|e| e.name == remote::base_name(p));
+    let (ask, go): (Vec<_>, Vec<_>) = from.paths.iter().cloned().partition(exists);
+    let work = |paths: Vec<String>| (!paths.is_empty()).then(|| Work::Copy { dir: f.cwd.clone(), from: remote::Origin { paths, ..from.clone() }, sizes: vec![] });
+    f.jobs.extend(work(go).map(Job::new));
+    f.copy_ask.extend(work(ask));
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
@@ -233,6 +257,16 @@ pub(super) fn history_items(session: &Session, job: &Job, ok: bool, detail: &str
                 let size = std::fs::metadata(p).map(|m| if m.is_dir() { 0 } else { m.len() }).unwrap_or(0);
                 let md5 = run.hashes.iter().find(|(h, _)| h == p).map(|(_, m)| m.clone());
                 ("envoi", remote::join(dir, &name), name, size, md5)
+            })
+            .collect(),
+        Work::Copy { dir, from, sizes } => from
+            .paths
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name = remote::base_name(p);
+                let md5 = run.hashes.iter().find(|(h, _)| h == Path::new(p)).map(|(_, m)| m.clone());
+                ("envoi", remote::join(dir, name), name.to_string(), sizes.get(i).copied().unwrap_or(0), md5)
             })
             .collect(),
         Work::Download(list) => list.iter().map(|d| ("récupération", d.remote.clone(), d.name.clone(), d.size, None)).collect(),
@@ -263,7 +297,7 @@ pub(super) fn history_items(session: &Session, job: &Job, ok: bool, detail: &str
 fn refresh_after(tab: &mut Tab, job: &Job) -> Task<Msg> {
     let shows = |dir: String| overlap(&job.touches, &HashSet::from([dir]));
     match job.work {
-        Work::Upload { .. } | Work::Sync(_) if shows(on_target(&tab.files.cwd)) => {
+        Work::Upload { .. } | Work::Copy { .. } | Work::Sync(_) if shows(on_target(&tab.files.cwd)) => {
             let dir = tab.files.cwd.clone();
             list(tab, dir)
         }
@@ -280,8 +314,9 @@ fn refresh_after(tab: &mut Tab, job: &Job) -> Task<Msg> {
 pub(super) fn drop_refused(tab: &mut Tab, p: Option<Pending>) {
     let Some(Pending::Job(id)) = p else { return };
     let jobs = &mut tab.files.jobs;
-    let same = jobs.iter().find(|j| j.id == id).and_then(|j| if let Work::Upload { dir, .. } = &j.work { Some(dir.clone()) } else { None });
-    jobs.retain(|j| j.id != id && !(j.run.is_none() && matches!(&j.work, Work::Upload { dir, .. } if Some(dir) == same.as_ref())));
+    let dest = |j: &Job| if let Work::Upload { dir, .. } | Work::Copy { dir, .. } = &j.work { Some(dir.clone()) } else { None };
+    let same = jobs.iter().find(|j| j.id == id).and_then(dest);
+    jobs.retain(|j| j.id != id && !(j.run.is_none() && same.is_some() && dest(j) == same));
 }
 
 /// Compare le dossier affiché du PC à celui de la cible.
@@ -485,6 +520,11 @@ impl App {
                         }
                     }
                     Transfer::Hashed(path, md5) => run.hashes.push((path, md5)),
+                    Transfer::Sizes(v) => {
+                        if let Work::Copy { sizes, .. } = &mut f.jobs[k].work {
+                            *sizes = v;
+                        }
+                    }
                     Transfer::Finished(res) => {
                         let job = f.jobs.remove(k);
                         return self.transfer_done(i, job, res);
@@ -526,6 +566,17 @@ impl App {
                     return download_all(t, items);
                 }
             }
+            Msg::SendToTab(id) => {
+                let (Some(to), Some(t)) = (self.tab_index(id), self.active_tab()) else { return Task::none() };
+                let Some(remote) = t.files.remote().filter(|_| t.id != id && !t.files.selected.is_empty()) else { return Task::none() };
+                let paths = t.files.selected.iter().map(|n| remote::join(&t.files.cwd, n)).collect();
+                let from = remote::Origin { remote, name: t.session.label(), sudo: sudo_for(t), paths };
+                // L'arrivée s'affiche : c'est là que se voient l'avancement et les questions (remplacer, sudo).
+                let show = self.update(Msg::SelectTab(to));
+                let t = &mut self.tabs[to];
+                pick_copy(t, from);
+                return Task::batch([show, start_jobs(t)]);
+            }
             Msg::OverwriteAll => {
                 if let Some(t) = self.active_tab()
                     && let Some(o) = t.files.overwrite.take() {
@@ -552,8 +603,10 @@ impl App {
             Msg::UploadReplace(yes) => {
                 if let Some(t) = self.active_tab() {
                     let ask = std::mem::take(&mut t.files.upload_ask);
+                    let copies = std::mem::take(&mut t.files.copy_ask);
                     if yes {
                         queue_uploads(t, ask);
+                        t.files.jobs.extend(copies.into_iter().map(Job::new));
                         return start_jobs(t);
                     }
                 }

@@ -94,7 +94,7 @@ impl App {
         let pane = if local { Pane::Local } else { Pane::Remote };
         let f = &mut t.files;
         // Une question ou une saisie porte sur la sélection : elle ne bouge pas dessous.
-        let asking = f.confirm_delete || f.denied.is_some() || f.sudo_ask.is_some() || f.overwrite.is_some() || !f.upload_ask.is_empty();
+        let asking = f.confirm_delete || f.denied.is_some() || f.sudo_ask.is_some() || f.overwrite.is_some() || !f.to_replace().is_empty();
         let typing = f.new_dir.is_some() || f.rename.is_some() || f.chmod.is_some();
         if asking || typing || (local && matches!(f.sync, Some(Sync::Ready(_)))) {
             return Task::none();

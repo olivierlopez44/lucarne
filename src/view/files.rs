@@ -70,8 +70,8 @@ pub(super) fn view_files<'a>(
         col = col.push(jobs_box(&f.jobs));
     }
 
-    if !f.upload_ask.is_empty() {
-        let names: Vec<String> = f.upload_ask.iter().filter_map(|(_, p)| Some(p.file_name()?.to_string_lossy().into_owned())).collect();
+    let names = f.to_replace();
+    if !names.is_empty() {
         let msg = match names.as_slice() {
             [one] => format!("« {one} » existe déjà sur la cible."),
             many => format!("{} éléments existent déjà sur la cible : {}", many.len(), many.join(", ")),
@@ -880,7 +880,7 @@ fn file_list<'a>(
 const SIZE_COL: f32 = 62.0;
 const DATE_COL: f32 = 92.0;
 
-fn menu_item<'a>(ico: char, label: String, keys: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
+fn menu_item<'a>(ico: char, label: String, keys: impl text::IntoFragment<'a>, msg: Option<Msg>) -> Element<'a, Msg> {
     button(
         row![icon(ico).size(13), text(label).size(12.5).width(Length::Fill), text(keys).size(10.5).color(st::c().faint)]
             .spacing(10)
@@ -897,8 +897,9 @@ fn menu_sep<'a>() -> Element<'a, Msg> {
     container(Space::new()).height(1).width(Length::Fill).style(st::hairline).into()
 }
 
-/// Menu clic droit côté cible.
-pub(super) fn remote_menu(f: &Files, show_local: bool) -> Element<'_, Msg> {
+/// Menu clic droit côté cible. `others` : onglets où l'on peut copier (numéro,
+/// nom, dossier affiché).
+pub(super) fn remote_menu(f: &Files, show_local: bool, others: Vec<(u64, String, String)>) -> Element<'_, Msg> {
     let n = f.selected.len();
     let one = f.selected_entry();
     let mut col = column![].spacing(2);
@@ -913,6 +914,13 @@ pub(super) fn remote_menu(f: &Files, show_local: bool) -> Element<'_, Msg> {
         };
         let msg = if show_local { Msg::DownloadInto(f.selected.clone()) } else { Msg::Download };
         col = col.push(menu_item(ic::DOWNLOAD, label, "", Some(msg)));
+        // shortcut: fichiers seulement ; pour un dossier, passer par `tree` et `tar` comme les envois.
+        let files_only = !f.entries.iter().any(|e| e.is_dir && f.selected.contains(&e.name));
+        for (id, name, dir) in others {
+            let label = crate::fit::end(&format!("Envoyer vers {name}"), crate::fit::Face::Ui, 12.5, 170.0);
+            let dir = if files_only { crate::fit::middle(&dir, crate::fit::Face::Ui, 10.5, 95.0, 12) } else { "fichiers seulement".into() };
+            col = col.push(menu_item(ic::SEND, label, dir, files_only.then_some(Msg::SendToTab(id))));
+        }
     }
     if one.is_some_and(|e| !e.is_dir) {
         col = col.push(menu_item(ic::EDIT, "Modifier sur le PC".into(), "", Some(Msg::EditRemote)));

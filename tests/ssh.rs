@@ -329,6 +329,88 @@ async fn annulation_ne_casse_rien() {
     assert_eq!(std::fs::metadata(back.join("gros.bin")).unwrap().len(), 20_000_000);
 }
 
+fn origin(r: &Arc<Remote>, paths: &[String]) -> remote::Origin {
+    remote::Origin { remote: r.clone(), name: "Build".into(), sudo: Sudo::default(), paths: paths.to_vec() }
+}
+
+/// D'une cible à l'autre, sans passer par le disque du PC.
+#[tokio::test]
+async fn copie_entre_deux_cibles() {
+    let Some(e) = env() else { return };
+    let (build, banc) = (e.as_user().await, e.as_admin().await);
+    let (from, to) = (scratch(&build, "copie-de").await, scratch(&banc, "copie-vers").await);
+    sh(&build, &format!("dd if=/dev/urandom of='{from}/l image.img' bs=1M count=20 2>/dev/null; ln -s 'l image.img' {from}/lien.img; : > {from}/vide; echo v2 > {from}/run.sh")).await;
+    sh(&banc, &format!("echo v1 > {to}/run.sh; chmod 750 {to}/run.sh")).await;
+    let names = ["l image.img", "lien.img", "vide", "run.sh"];
+    let paths = names.map(|n| format!("{from}/{n}"));
+    let all: Vec<Transfer> = remote::copy_between(banc.clone(), origin(&build, &paths), to.clone(), Sudo::default()).collect().await;
+    assert!(matches!(&all[0], Transfer::Sizes(v) if v == &[20 << 20, 20 << 20, 0, 3]), "lien suivi : {:?}", all[0]);
+    let m = ok(all.last().unwrap().clone());
+    assert!(m.starts_with("4 fichiers copiés depuis Build") && m.contains("MD5 vérifié ✓"), "{m}");
+    let sums = |d: &str| format!("cd {d} && md5sum 'l image.img' lien.img vide run.sh");
+    assert_eq!(sh(&banc, &sums(&to)).await, sh(&build, &sums(&from)).await);
+    assert_eq!(sh(&banc, &format!("stat -c %a {to}/run.sh; ls -A {to} | wc -l")).await, "750\n4", "droits gardés, rien ne traîne");
+
+    // Source disparue ou illisible : le message le dit, l'arrivée reste intacte.
+    let copy = |p: String| remote::copy_between(banc.clone(), origin(&build, &[p]), to.clone(), Sudo::default());
+    let gone = finish(copy(format!("{from}/absent"))).await;
+    assert!(matches!(&gone, Transfer::Finished(Err(m)) if m.contains("absent : n'existe plus sur Build")), "{gone:?}");
+    sh(&build, &format!("chmod 000 {from}/run.sh")).await;
+    let refused = finish(copy(format!("{from}/run.sh"))).await;
+    assert!(matches!(&refused, Transfer::Finished(Err(m)) if m.contains("run.sh : lecture refusée sur Build")), "{refused:?}");
+    assert_eq!(sh(&banc, &format!("cat {to}/run.sh; ls -A {to} | wc -l")).await, "v2\n4");
+
+    // Source coupée en route : l'ancienne image reste entière.
+    sh(&banc, &format!("printf ancienne > '{to}/l image.img'")).await;
+    let mut s = Box::pin(copy(format!("{from}/l image.img")));
+    assert!(matches!(s.next().await, Some(Transfer::Sizes(_))));
+    assert!(matches!(s.next().await, Some(Transfer::Progress { .. })));
+    build.close().await;
+    let cut = tokio::time::timeout(Duration::from_secs(20), finish(s)).await.expect("bloqué");
+    assert!(matches!(cut, Transfer::Finished(Err(_))), "{cut:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(sh(&banc, &format!("cat '{to}/l image.img'; ls -A {to} | wc -l")).await, "ancienne4");
+}
+
+/// Beaucoup de copies dans les deux sens à la fois : aucune n'attend sans fin.
+#[tokio::test]
+async fn copies_croisees() {
+    let Some(e) = env() else { return };
+    let (a, b) = (e.as_user().await, e.as_admin().await);
+    let (da, db) = (scratch(&a, "croise-a").await, scratch(&b, "croise-b").await);
+    for (r, d, c) in [(&a, &da, 'a'), (&b, &db, 'b')] {
+        sh(r, &format!("i=0; while [ $i -lt 30 ]; do head -c 100000 /dev/zero > {d}/{c}$i; i=$((i+1)); done")).await;
+    }
+    let paths = |d: &str, c: char| (0..30).map(|i| format!("{d}/{c}{i}")).collect::<Vec<_>>();
+    let copies = [0, 10, 20].into_iter().flat_map(|i| {
+        [
+            finish(remote::copy_between(b.clone(), origin(&a, &paths(&da, 'a')[i..i + 10]), db.clone(), Sudo::default())),
+            finish(remote::copy_between(a.clone(), origin(&b, &paths(&db, 'b')[i..i + 10]), da.clone(), Sudo::default())),
+        ]
+    });
+    let done = tokio::time::timeout(Duration::from_secs(60), iced::futures::future::join_all(copies)).await.expect("bloqué");
+    done.into_iter().for_each(|t| drop(ok(t)));
+    assert_eq!((sh(&a, &format!("ls {da} | wc -l")).await, sh(&b, &format!("ls {db} | wc -l")).await), ("60".into(), "60".into()));
+}
+
+/// Vers un dossier de root : sudo à l'arrivée, droits et propriétaire gardés.
+#[tokio::test]
+async fn copie_vers_un_dossier_root_via_sudo() {
+    let Some(e) = env() else { return };
+    let _lock = ROOT_DIR_LOCK.lock().await;
+    let (build, banc) = (e.as_user().await, e.as_admin().await);
+    let d = scratch(&build, "copie-root").await;
+    sh(&build, &format!("printf '#!/bin/sh\\necho v3\\n' > {d}/run.sh")).await;
+    let from = || origin(&build, &[format!("{d}/run.sh")]);
+    let t = finish(remote::copy_between(banc.clone(), from(), e.root_dir.clone(), Sudo::default())).await;
+    assert!(matches!(t, Transfer::Denied(_)), "{t:?}");
+    let before = leftovers(&banc).await;
+    let m = ok(finish(remote::copy_between(banc.clone(), from(), e.root_dir.clone(), e.sudo())).await);
+    assert!(m.contains("via sudo") && m.contains("MD5 vérifié ✓"), "{m}");
+    assert_eq!(sh(&banc, &format!("stat -c '%a %U:%G' {0}/run.sh; {0}/run.sh", e.root_dir)).await, "755 root:root\nv3");
+    assert_eq!(leftovers(&banc).await, before, "dossier temporaire nettoyé");
+}
+
 /// Beaucoup de petits fichiers : le dossier passe par `tar`, dans les deux sens.
 #[tokio::test]
 async fn dossier_de_petits_fichiers_par_tar() {

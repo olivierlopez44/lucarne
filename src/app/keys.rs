@@ -217,7 +217,7 @@ impl App {
             Msg::SudoCancel
         } else if f.overwrite.is_some() {
             Msg::OverwriteCancel
-        } else if !f.upload_ask.is_empty() {
+        } else if !f.to_replace().is_empty() {
             Msg::UploadReplace(false)
         } else if matches!(f.sync, Some(Sync::Comparing(_) | Sync::Ready(_))) {
             Msg::SyncCancel

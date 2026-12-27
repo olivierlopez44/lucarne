@@ -110,11 +110,16 @@ impl App {
         let root: Element<Msg> = match (self.file_menu, self.active.and_then(|i| self.tabs.get(i))) {
             (Some(m), Some(tab)) if self.editor.is_none() => {
                 let f = &tab.files;
+                let others: Vec<_> = (self.tabs.iter().enumerate())
+                    .filter(|(_, t)| m.pane == Pane::Remote && t.id != tab.id && t.files.remote().is_some() && !t.files.cwd.is_empty())
+                    .map(|(i, t)| (t.id, tab_label(&self.tabs, i), t.files.cwd.clone()))
+                    .collect();
+                let more = others.len() as f32;
                 let items = match m.pane {
-                    Pane::Remote => remote_menu(f, self.store.layout.show_local),
+                    Pane::Remote => remote_menu(f, self.store.layout.show_local, others),
                     Pane::Local => local_menu(f, matches!(f.conn, Conn::Ready(_))),
                 };
-                let (w, h) = (230.0, if m.pane == Pane::Remote { 230.0 } else { 160.0 });
+                let (w, h) = (if more > 0.0 { 340.0 } else { 230.0 }, if m.pane == Pane::Remote { 230.0 + 30.0 * more } else { 160.0 });
                 let x = m.at.x.min(self.window_size.width - w - 8.0).max(0.0);
                 let y = m.at.y.min(self.window_size.height - h - 8.0).max(0.0);
                 stack![

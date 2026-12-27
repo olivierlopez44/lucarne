@@ -74,6 +74,10 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 
 - **Manuel animé** : l'icône livre, en bas à gauche, ouvre un manuel qui montre chaque geste sur la vraie interface. Il marche sans Internet.
 
+**Nouveau dans la 0.9.0** :
+
+- **Copier d'une cible à l'autre** : clic droit sur un fichier, « Envoyer vers » un autre onglet. Une image compilée sur un serveur va droit sur la carte, vérifiée par MD5, sans copie sur le PC.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images

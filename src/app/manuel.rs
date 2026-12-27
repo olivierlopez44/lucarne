@@ -529,6 +529,30 @@ film!(menu, |v| {
     v.shot("Les droits s'écrivent en octal (755) ou en symboles (u+x), sur un ou plusieurs fichiers.");
 });
 
+film!(copier, |v| {
+    let mut s = Session::new(9);
+    (s.name, s.host, s.user, s.key_path) = ("PC de build".into(), "10.0.0.12".into(), "dev".into(), "~/.ssh/id_ed25519".into());
+    v.a.store.sessions.push(s);
+    v.connect("Passerelle").await;
+    v.remote_dir("/tmp", files(&[("journal.txt", 5120, 0o644, 3)]));
+    v.connect("PC de build").await;
+    v.remote_dir("/home/dev/buildroot/output/images", files(&[("bzImage", 9_437_184, 0o644, 0), ("rootfs.ext4", 125_829_120, 0o644, 0), ("rootfs.tar", 88_080_384, 0o644, 0), ("update.img", 73_400_320, 0o644, 0)]));
+    v.focus(1.35, 480.0, 280.0);
+    v.menu("Deux onglets connectés : le PC de build et la carte. Clic droit sur l'image…", "update.img");
+    let at = v.pos("Envoyer vers Passerelle", 0);
+    v.click("… puis « Envoyer vers Passerelle ». À droite, le dossier d'arrivée.", at);
+    v.progress(0, 0.35, 73_400_320, 10.8);
+    v.at = Point::new(850.0, 420.0);
+    v.a.toasts.clear();
+    v.shot("L'onglet de la carte s'affiche. Rien n'est écrit sur ton PC.");
+    v.progress(0, 0.8, 73_400_320, 11.0);
+    v.quick(900);
+    v.finish("update.img copié depuis PC de build (70.0 Mo) · MD5 vérifié ✓");
+    v.f().entries.push(Entry { name: "update.img".into(), size: 73_400_320, mtime: Some(NOW), ..Default::default() });
+    v.wide();
+    v.shot("Le fichier est arrivé et vérifié. Reste à lancer la mise à jour, par exemple avec une commande favorite.");
+});
+
 film!(editer, |v| {
     v.connect("Passerelle").await;
     v.focus(1.4, 480.0, 340.0);

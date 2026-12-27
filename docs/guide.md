@@ -71,6 +71,9 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Liste des transferts** : envois, récupérations, synchronisation et ouvertures pour édition s'ajoutent à la suite, sans attendre la fin du précédent. **Trois avancent à la fois**, chacun avec sa progression ; les autres sont « en attente » et partent dans l'ordre.
   - Deux transferts qui touchent au même fichier, ou à un dossier et à son contenu, passent l'un après l'autre.
   - Si l'un est refusé (sudo), il reste dans la liste en attendant ta réponse, et aucun nouveau ne démarre d'ici là. Ceux qui sont en cours continuent.
+- **Copier d'une cible à l'autre** : clic droit sur un ou plusieurs fichiers, puis « Envoyer vers *autre onglet* ». Une image compilée sur un serveur arrive ainsi sur la carte reliée au PC, même si les deux machines ne se voient pas. Chaque onglet connecté est proposé, avec son dossier affiché : c'est là que le fichier arrive.
+  - Les données traversent le PC en mémoire, **rien n'est écrit sur son disque**. Le reste est celui d'un envoi : MD5 vérifié, droits du fichier remplacé gardés, question avant de remplacer, sudo proposé à l'arrivée, ancien fichier intact après une coupure.
+  - L'onglet d'arrivée s'affiche, avec la progression. Fermer l'onglet de départ pendant la copie demande confirmation.
 - **Annuler** : la croix d'une ligne arrête ce transfert, ou le retire s'il attendait ; « Tout annuler » vide la liste. L'ancien fichier reste entier tant que le nouveau n'est pas arrivé en totalité, dans les deux sens. Pendant une connexion, « Annuler » l'abandonne.
 - **Synchroniser un dossier** (icône dossier avec deux flèches, à droite de « Ce PC ») : compare le dossier ouvert côté PC avec celui ouvert côté cible, sous-dossiers compris, et montre ce qui est nouveau (`+`) ou modifié (`~`). « Envoyer » n'envoie que ces fichiers, vérifiés par MD5.
   - La comparaison porte sur la taille, puis sur le MD5 à taille égale. Sans `md5sum` sur la cible, les fichiers de même taille sont renvoyés.
@@ -99,7 +102,7 @@ Le détail de chaque fonction. Pour une présentation rapide, voir le [README](.
 - **Noms interdits sous Windows** (`:`, `*`, `?`, `CON`, `aux.txt`, point final…) : à la récupération, le caractère gênant est remplacé par `_` et le message de fin indique combien de noms ont été adaptés. Deux noms qui ne diffèrent que par la casse (`A.txt`, `a.txt`) ne s'écrasent pas : le second devient `a~2.txt`.
 - Récupérer, renommer (un nom déjà pris est refusé), nouveau dossier, supprimer (avec confirmation)
 
-- **Clic droit sur un fichier** — côté cible : Récupérer, Modifier sur le PC, Renommer (F2), Droits…, Copier le chemin, Supprimer (Suppr). Côté PC : Envoyer vers la cible, Ouvrir, Afficher dans l'explorateur, Copier le chemin.
+- **Clic droit sur un fichier** — côté cible : Récupérer, Envoyer vers un autre onglet, Modifier sur le PC, Renommer (F2), Droits…, Copier le chemin, Supprimer (Suppr). Côté PC : Envoyer vers la cible, Ouvrir, Afficher dans l'explorateur, Copier le chemin.
 - **Droits…** : champ en ligne prérempli avec les droits actuels, octal (`755`) ou symbolique (`u+x`, `go-w`), sur un ou plusieurs fichiers. Passe par sudo si besoin, comme le reste.
 - **Tri** par nom, taille ou date en cliquant sur l'en-tête (2ᵉ clic : ordre inverse) ; dossiers toujours en tête ; tri mémorisé par panneau. Colonne **Modifié** (masquée si le panneau est étroit).
 - **Icônes par type** : source C/C++/Rust/Python, script, config, archive, image, journal, binaire, exécutable (droit `x`).
@@ -203,6 +206,7 @@ Quand le terminal a le clavier, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+A, Suppr, Entrée, 
 
 - Le glisser vers l'explorateur utilise la crate `drag` sous Windows (validé) et macOS (jamais testé).
 - Les transferts parallèles partagent une seule connexion SSH, donc un seul processus `sshd` côté cible : sur un gros fichier unique, le débit reste limité par le chiffrement sur un cœur de la cible. Plusieurs connexions en parallèle seraient la piste suivante.
+- Copie d'une cible à l'autre : fichiers seulement, pas les dossiers. Un fichier que ton compte ne peut pas lire au départ est refusé, sauf si sudo est déjà accepté dans cet onglet. Quand l'arrivée est plus lente que le départ, le terminal de l'onglet de départ répond avec un peu de retard pendant la copie.
 - La comparaison d'une synchronisation attend que la liste des transferts soit vide.
 - Le suivi du `cd` a besoin de `/proc` sur la cible (Linux, BusyBox compris). Dans un `su` ou un `sudo -s`, le shell appartient à root : son dossier ne peut être lu que s'il est lisible par l'utilisateur de connexion, sinon le panneau ne bouge pas.
 - Un seul relais par session (pas de chaîne de rebonds).
