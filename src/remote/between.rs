@@ -64,7 +64,8 @@ impl Origin {
     async fn sizes(&self) -> Result<Vec<u64>, String> {
         let one = |p: &String| {
             let p = quote(p);
-            format!("stat -L -c %s -- {p} 2>/dev/null || wc -c < {p} || exit 1")
+            // `wc -c < f` donnerait l'erreur du shell, que BusyBox écrit à sa façon.
+            format!("stat -L -c %s -- {p} 2>/dev/null || wc -c -- {p} || exit 1")
         };
         let mut sizes = vec![];
         for script in batches(self.paths.iter().map(one), "\n") {
@@ -79,7 +80,7 @@ impl Origin {
             if out.code != Some(0) {
                 return Err(self.refusal(if let [one] = self.paths.as_slice() { base_name(one) } else { "un des fichiers" }, &out));
             }
-            sizes.extend(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<u64>().ok()));
+            sizes.extend(String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_whitespace().next()?.parse::<u64>().ok()));
         }
         if sizes.len() != self.paths.len() {
             return Err(format!("taille des fichiers illisible sur {}", self.name));
