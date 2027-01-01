@@ -26,8 +26,12 @@ pub(super) fn view_files<'a>(
         // Ces onglets n'ont pas de panneau de fichiers.
         Conn::SerialOpen | Conn::SerialFree | Conn::VncOpen => String::new(),
     };
+    let ready = matches!(f.conn, Conn::Ready(_));
     let header = column![
-        text(s.label()).size(15).font(st::UI_SEMI),
+        row![container(text(s.label()).size(15).font(st::UI_SEMI).wrapping(Wrapping::None)).width(Length::Fill).clip(true)]
+            .push((ready && show_date).then(|| container(filter_input(f, Pane::Remote)).width(150)))
+            .spacing(8)
+            .align_y(Alignment::Center),
         row![
             container(Space::new().width(6).height(6)).style(st::dot(conn_color(&f.conn))),
             text(state).size(11.5).color(st::c().muted),
@@ -106,7 +110,7 @@ pub(super) fn view_files<'a>(
     column![
         top.height(if form { Length::Shrink } else { Length::Fill }),
         hsplitter(Split::Local),
-        container(view_local(f, dragging_from, hover_pane, matches!(f.conn, Conn::Ready(_)), layout, show_date, scroll))
+        container(view_local(f, dragging_from, hover_pane, ready, layout, show_date, scroll))
             .padding(Padding { top: 10.0, left: 16.0, right: 16.0, bottom: 12.0 })
             .height(if form { Length::Fill } else { layout.local_height_in(window_height).into() }),
     ]
@@ -517,8 +521,10 @@ fn jobs_box<'a>(jobs: &[Job]) -> Element<'a, Msg> {
     .into()
 }
 
-fn tool<'a>(ico: char, label: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
-    hint(button(icon(ico).size(15)).style(st::ghost).padding(7).on_press_maybe(msg), label).into()
+/// Bouton de la barre d'outils ; `name` est écrit à côté de l'icône.
+fn tool<'a>(ico: char, name: Option<&'a str>, tip: &'a str, msg: Option<Msg>) -> Element<'a, Msg> {
+    let body = row![icon(ico).size(15)].push(name.map(|n| text(n).size(12))).spacing(6).align_y(Alignment::Center);
+    hint(button(body).style(st::ghost).padding(7).on_press_maybe(msg), tip).into()
 }
 
 fn view_browser<'a>(
@@ -553,10 +559,13 @@ fn view_browser<'a>(
     .padding([1, 3])
     .style(st::field_box);
 
+    // Les deux gestes principaux en toutes lettres, dès que la place le permet.
+    let named = |n| (layout.files_width >= 380.0).then_some(n);
     let toolbar = row![
-        tool(ic::UPLOAD, "Envoyer des fichiers…", Some(Msg::UploadPick)),
+        tool(ic::UPLOAD, named("Envoyer…"), "Envoyer des fichiers…", Some(Msg::UploadPick)),
         tool(
             ic::DOWNLOAD,
+            named(if show_local { "Récupérer" } else { "Récupérer…" }),
             if show_local { "Récupérer dans le dossier PC du bas" } else { "Récupérer sur le PC…" },
             match (sel, show_local) {
                 (false, _) => None,
@@ -564,10 +573,10 @@ fn view_browser<'a>(
                 (true, false) => Some(Msg::Download),
             },
         ),
-        tool(ic::EDIT, "Modifier sur le PC (renvoi auto à l'enregistrement)", one_file.then_some(Msg::EditRemote)),
-        tool(ic::FOLDER_PLUS, "Nouveau dossier", Some(Msg::NewDirStart)),
-        tool(ic::RENAME, "Renommer", one.is_some().then_some(Msg::RenameStart)),
-        if show_date { filter_input(f, Pane::Remote) } else { Space::new().width(Length::Fill).into() },
+        tool(ic::EDIT, None, "Modifier sur le PC (renvoi auto à l'enregistrement)", one_file.then_some(Msg::EditRemote)),
+        tool(ic::FOLDER_PLUS, None, "Nouveau dossier", Some(Msg::NewDirStart)),
+        tool(ic::RENAME, None, "Renommer", one.is_some().then_some(Msg::RenameStart)),
+        Space::new().width(Length::Fill),
         hint(
             button(icon(ic::PANEL_BOTTOM).size(15).color(if show_local { st::c().accent } else { st::c().muted }))
                 .style(st::ghost)

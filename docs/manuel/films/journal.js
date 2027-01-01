@@ -6,10 +6,10 @@ FILMS["journal"] = [
     ],
     "clic": true,
     "curseur": [
-      92.5999984741211,
+      94.69999694824219,
       8.699999809265137
     ],
-    "texte": "« Journal », au-dessus du terminal, enregistre tout ce qui s'affiche.",
+    "texte": "Le rond, au-dessus du terminal, enregistre tout ce qui s'affiche.",
     "zoom": 1.5
   },
   {

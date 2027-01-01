@@ -45,7 +45,7 @@ FILMS["connecter"] = [
     "clic": true,
     "curseur": [
       79.19999694824219,
-      88.5999984741211
+      96.19999694824219
     ],
     "texte": "Enregistre. Le mot de passe, lui, n'est jamais écrit sur le disque.",
     "zoom": 1.35

@@ -3,13 +3,15 @@
 use super::*;
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 
+/// « 22/12/2026 10:00:00 » sur une ligne.
+const DATE_COL: f32 = 136.0;
+
 impl App {
     pub(super) fn view_history(&self) -> Element<'_, Msg> {
         let q = &self.history_query;
         // Colonnes fixes : date, icône, cible, taille, MD5, espaces et marges.
-        let sidebar = if self.store.layout.compact { 64.0 } else { self.store.layout.sidebar_width };
-        let card_w = (self.window_size.width - sidebar - 48.0).min(1100.0) - 48.0;
-        let path_room = (card_w - (128.0 + 13.0 + 170.0 + 70.0 + 96.0 + 5.0 * 12.0 + 20.0 + 12.0)).max(120.0);
+        let card_w = (self.window_size.width - self.left_width() - 48.0).min(1100.0) - 48.0;
+        let path_room = (card_w - (DATE_COL + 13.0 + 170.0 + 70.0 + 96.0 + 5.0 * 12.0 + 20.0 + 12.0)).max(120.0);
         let mut rows = column![].spacing(1);
         let mut shown = 0;
         for it in self.history.iter().filter(|i| i.matches(q)).take(300) {
@@ -33,7 +35,7 @@ impl App {
             rows = rows.push(
                 container(
                     row![
-                        text(fmt_full_date(it.when)).size(11.5).font(st::MONO).color(st::c().faint).width(128),
+                        text(fmt_full_date(it.when)).size(11.5).font(st::MONO).color(st::c().faint).width(DATE_COL),
                         icon(if it.ok { ico } else { ic::ALERT }).size(13).color(if it.ok { col } else { st::c().danger }),
                         column![
                             text(crate::fit::file_name(&it.name, crate::fit::Face::Ui, 12.5, path_room)).size(12.5).wrapping(Wrapping::None),

@@ -27,11 +27,11 @@ FILMS["glisser"] = [
   {
     "centre": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "curseur": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "glisse": "firmware-1.4.2.img",
     "texte": "… et lâche-le sur la cible. La zone d'arrivée s'allume.",
@@ -44,7 +44,7 @@ FILMS["glisser"] = [
     ],
     "curseur": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "ms": 900,
     "texte": "La progression, la vitesse et le temps restant s'affichent.",
@@ -57,7 +57,7 @@ FILMS["glisser"] = [
     ],
     "curseur": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "ms": 700,
     "texte": "La progression, la vitesse et le temps restant s'affichent.",
@@ -70,7 +70,7 @@ FILMS["glisser"] = [
     ],
     "curseur": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "ms": 700,
     "texte": "La progression, la vitesse et le temps restant s'affichent.",
@@ -83,7 +83,7 @@ FILMS["glisser"] = [
     ],
     "curseur": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "ms": 700,
     "texte": "La progression, la vitesse et le temps restant s'affichent.",
@@ -92,11 +92,11 @@ FILMS["glisser"] = [
   {
     "centre": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "curseur": [
       28.600000381469727,
-      53.099998474121094
+      53.79999923706055
     ],
     "texte": "Fini : le fichier est sur la cible, et son MD5 a été comparé.",
     "zoom": 1.0

@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Chaque film écrit ses images et un `<film>.js` (textes, curseur, zoom) que
-//! lit `docs/manuel/index.html`.
+//! lit `docs/manuel/index.html`. `captures` refait les images du README.
 
 use super::*;
 use crate::style::ic;
@@ -22,12 +22,13 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const SIZE: Size = Size::new(1200.0, 740.0);
 /// Mardi 22 décembre 2026, 10 h : les dates affichées ne bougent pas d'une fois à l'autre.
-const NOW: i64 = 1_797_930_000;
+pub(crate) const NOW: i64 = 1_797_930_000;
 /// Le thème est commun à toute l'appli : le film en clair passe seul.
 static THEME: RwLock<()> = RwLock::new(());
 
 struct Film {
     name: &'static str,
+    size: Size,
     a: App,
     at: Point,
     zoom: f32,
@@ -57,12 +58,12 @@ impl Film {
         a.store = demo();
         let old = dir().join(format!("{name}.js"));
         let _ = std::fs::remove_file(old);
-        Self { name, a, at: Point::new(700.0, 420.0), zoom: 1.0, look: None, wheel: None, steps: vec![], last: None, out: vec![], keep: vec![] }
+        Self { name, size: SIZE, a, at: Point::new(700.0, 420.0), zoom: 1.0, look: None, wheel: None, steps: vec![], last: None, out: vec![], keep: vec![] }
     }
 
     fn sim(&self) -> Simulator<'_, Msg> {
         let settings = iced::Settings { default_font: style::UI, ..Default::default() };
-        let mut s = Simulator::with_size(settings.into(), SIZE, self.a.view());
+        let mut s = Simulator::with_size(settings.into(), self.size, self.a.view());
         if let Some((at, y)) = self.wheel {
             s.point_at(at);
             s.simulate([
@@ -106,8 +107,8 @@ impl Film {
         self.pos(&c.to_string(), n)
     }
 
-    /// Une image du film, curseur en `self.at`.
-    fn shot(&mut self, text: &str) -> &mut Value {
+    /// L'interface telle qu'elle est, curseur en `self.at`.
+    fn render(&mut self, name: &str) -> image::RgbImage {
         // Chaque image part d'une interface neuve : pas de sortie de survol, ni de liste qui arrive.
         self.a.hovered_session = None;
         if self.a.active.is_some() {
@@ -120,10 +121,15 @@ impl Film {
         for _ in 0..2 {
             self.play(&[iced::mouse::Event::CursorMoved { position: self.at }]);
         }
-        let name = format!("{}-{}", self.name, self.steps.len() + 1);
         let tmp = std::env::temp_dir().join(format!("lucarne-ui-{}", std::process::id()));
-        self.sim().snapshot(&style::theme()).unwrap().matches_image(tmp.join(&name)).unwrap();
-        let png = image::open(tmp.join(format!("{name}-tiny-skia.png"))).unwrap().into_rgb8();
+        self.sim().snapshot(&style::theme()).unwrap().matches_image(tmp.join(name)).unwrap();
+        image::open(tmp.join(format!("{name}-tiny-skia.png"))).unwrap().into_rgb8()
+    }
+
+    /// Une image du film, curseur en `self.at`.
+    fn shot(&mut self, text: &str) -> &mut Value {
+        let name = format!("{}-{}", self.name, self.steps.len() + 1);
+        let png = self.render(&name);
         save(&png, self.last.as_ref(), &dir().join(format!("{name}.png")));
         self.last = Some(png);
         let part = |p: Point| [(p.x / SIZE.width * 1000.0).round() / 10.0, (p.y / SIZE.height * 1000.0).round() / 10.0];
@@ -905,8 +911,8 @@ film!(local, |v| {
 film!(journal, |v| {
     v.connect("Passerelle").await;
     v.focus(1.5, 940.0, 200.0);
-    v.at = v.pos("Journal", 0);
-    v.shot("« Journal », au-dessus du terminal, enregistre tout ce qui s'affiche.")["clic"] = true.into();
+    v.at = v.icon(ic::REC, 0);
+    v.shot("Le rond, au-dessus du terminal, enregistre tout ce qui s'affiche.")["clic"] = true.into();
     v.tab().log_path = Some("journal.log".into());
     v.type_out("./demarrage.sh\r\nLecture de config.toml\r\n12 capteurs actifs\r\n");
     v.type_out(&prompt("root", "passerelle"));
@@ -982,4 +988,56 @@ async fn theme() {
     v.shot("… il reste une colonne avec tes favoris.");
     v.end();
     style::set_light(false);
+}
+
+/// Images du README, dans une fenêtre plus grande. Change aussi de thème.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "écrit les images de docs/captures"]
+#[allow(clippy::await_holding_lock)]
+async fn captures() {
+    let _alone = THEME.write().unwrap_or_else(|e| e.into_inner());
+    let new = || {
+        let mut v = Film::new("captures");
+        v.size = Size::new(1400.0, 820.0);
+        v.a.window_size = v.size;
+        v.at = Point::new(1000.0, 560.0);
+        v
+    };
+    let save = |v: &mut Film, name: &str| {
+        let img = v.render(name);
+        save(&img, None, &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/captures").join(format!("{name}.png")));
+    };
+    let dir = |s: &str| format!("\x1b[34m{s}\x1b[0m");
+    let ok = "\x1b[32mOK\x1b[0m";
+
+    let mut v = new();
+    v.connect("Passerelle").await;
+    let host = prompt("root", "passerelle");
+    v.type_out(&format!("uname -a\r\nLinux passerelle 6.6.32 #1 SMP armv7l GNU/Linux\r\n{host}"));
+    v.type_out(&format!("ls\r\n{}         {}   LISEZMOI.md  \x1b[32mpasserelle\x1b[0m\r\nconfig.toml  {}    mesures.db   passerelle.log\r\n{host}", dir("conf"), dir("journaux"), dir("scripts")));
+    v.type_out(&format!("/etc/init.d/S90passerelle restart\r\nArrêt de passerelle : {ok}\r\nDémarrage de passerelle : {ok}\r\n{host}"));
+    v.type_out("tail -n 4 passerelle.log\r\n10:42:07 \x1b[32mINFO\x1b[0m  can0 : 500 kbit/s\r\n10:42:08 \x1b[32mINFO\x1b[0m  MQTT connecté à 192.168.1.10:1883\r\n");
+    v.type_out(&format!("10:42:08 \x1b[33mWARN\x1b[0m  capteur 7 : pas de réponse, nouvel essai\r\n10:42:09 \x1b[32mINFO\x1b[0m  12 capteurs actifs\r\n{host}"));
+    v.f().selected = vec!["config.toml".into()];
+    v.f().local_selected = vec!["firmware-1.4.2.img".into()];
+    for n in 40..62 {
+        v.tab().mon.feed(&sample(n, true));
+    }
+    save(&mut v, "principal-sombre");
+    let _ = v.a.update(Msg::ToggleTheme);
+    save(&mut v, "principal-clair");
+    let _ = v.a.update(Msg::ToggleTheme);
+    let _ = v.a.update(Msg::MonOpen(true));
+    save(&mut v, "performances");
+    let _ = v.a.update(Msg::OpenSnippets(Some(2)));
+    save(&mut v, "commandes");
+
+    let mut v = new();
+    for name in ["Capteur nord", "Capteur sud", "Automate"] {
+        v.connect(name).await;
+    }
+    let _ = v.a.update(Msg::ToggleBroadcast);
+    v.type_out(&format!("uptime\r\n 10:51:32 up 12 days,  3:15,  load average: 0.74, 0.61, 0.48\r\n{}", prompt("admin", "automate")));
+    let _ = v.a.update(Msg::BroadcastLine("cat /etc/version".into()));
+    save(&mut v, "diffusion");
 }

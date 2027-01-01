@@ -7,7 +7,7 @@ FILMS["copier"] = [
     "clic": true,
     "curseur": [
       26.799999237060547,
-      41.79999923706055
+      42.400001525878906
     ],
     "texte": "Deux onglets connectés : le PC de build et la carte. Clic droit sur l'image…",
     "zoom": 1.35
@@ -20,7 +20,7 @@ FILMS["copier"] = [
     "clic": true,
     "curseur": [
       40.5,
-      48.5
+      49.099998474121094
     ],
     "texte": "… puis « Envoyer vers Passerelle ». À droite, le dossier d'arrivée.",
     "zoom": 1.35

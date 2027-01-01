@@ -2,24 +2,37 @@ FILMS["tunnels"] = [
   {
     "centre": [
       59.599998474121094,
-      69.5
+      80.69999694824219
     ],
     "clic": true,
     "curseur": [
-      40.29999923706055,
-      69.5
+      43.599998474121094,
+      80.69999694824219
     ],
-    "texte": "Dans la fiche de la session, clique sur « + Tunnel ».",
+    "texte": "Dans la fiche de la session, déplie les options avancées.",
     "zoom": 1.4
   },
   {
     "centre": [
       59.599998474121094,
-      69.5
+      56.099998474121094
+    ],
+    "clic": true,
+    "curseur": [
+      40.29999923706055,
+      56.099998474121094
+    ],
+    "texte": "Clique sur « + Tunnel ».",
+    "zoom": 1.4
+  },
+  {
+    "centre": [
+      59.599998474121094,
+      56.099998474121094
     ],
     "curseur": [
       40.29999923706055,
-      69.5
+      56.099998474121094
     ],
     "texte": "Le port 8080 du PC mène au port 80 de la carte.",
     "zoom": 1.4
@@ -27,12 +40,12 @@ FILMS["tunnels"] = [
   {
     "centre": [
       59.599998474121094,
-      69.5
+      56.099998474121094
     ],
     "clic": true,
     "curseur": [
       79.19999694824219,
-      88.5999984741211
+      96.19999694824219
     ],
     "texte": "Enregistre, puis connecte-toi.",
     "zoom": 1.4
@@ -44,7 +57,7 @@ FILMS["tunnels"] = [
     ],
     "curseur": [
       28.399999618530273,
-      15.5
+      16.0
     ],
     "texte": "Vert : c'est ouvert. Un clic copie l'adresse à coller dans ton navigateur.",
     "zoom": 1.5

@@ -21,7 +21,7 @@ mod transfers;
 mod updates;
 mod vnc;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use files::list_id;
 pub(crate) use keys::{F_KEYS, app_key, find_id, inline_id, search_id, sudo_id};

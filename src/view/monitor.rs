@@ -33,8 +33,8 @@ fn cell<'a>(t: text::Text<'a>, w: Length) -> Element<'a, Msg> {
     container(t.wrapping(Wrapping::None)).width(w).clip(true).into()
 }
 
-/// Petite courbe en bâtons (historique CPU).
-fn sparkline<'a>(hist: &std::collections::VecDeque<f32>, n: usize, height: f32, bar: f32) -> Element<'a, Msg> {
+/// Petite courbe en bâtons (historique CPU), chacun de largeur `bar`.
+fn sparkline<'a>(hist: &std::collections::VecDeque<f32>, n: usize, height: f32, bar: Length) -> Element<'a, Msg> {
     let mut r = row![].spacing(1).align_y(Alignment::End).height(height);
     for _ in hist.len()..n {
         r = r.push(Space::new().width(bar).height(1));
@@ -77,7 +77,7 @@ pub(super) fn mon_bar(m: &Monitor, open: bool) -> Element<'_, Msg> {
                 let mem = format!("{}/{}", mon::kib(s.mem_used_k), mon::kib(s.mem_total_k));
                 let net = format!("↓{} ↑{}", mon::rate(s.rx_bps), mon::rate(s.tx_bps));
                 let mut chips = vec![
-                    (5, n as f32 * 3.0, sparkline(&m.cpu_history, n, 14.0, 2.0)),
+                    (5, n as f32 * 3.0, sparkline(&m.cpu_history, n, 14.0, 2.0.into())),
                     (0, 48.0 + chars(&cpu), mon_chip(ic::CPU, "Processeur (tous les cœurs)", cpu, s.cpu)),
                     (1, 48.0 + chars(&mem), mon_chip(ic::MEMORY, "Mémoire utilisée / totale", mem, Some(s.mem_percent()))),
                 ];
@@ -127,9 +127,10 @@ fn mon_card<'a>(title: &'static str, extra: Element<'a, Msg>, body: Element<'a, 
     .into()
 }
 
-fn bar_line<'a>(label: String, pct: f32, value: String) -> Element<'a, Msg> {
+fn bar_line<'a>(label: String, label_w: f32, pct: f32, value: String) -> Element<'a, Msg> {
+    let label = crate::fit::end(&label, crate::fit::Face::Mono, 11.5, label_w);
     row![
-        cell(text(label).size(11.5).font(st::MONO), Length::Fixed(70.0)),
+        cell(text(label).size(11.5).font(st::MONO), Length::Fixed(label_w)),
         meter(pct, level_color(pct), Length::Fill, 6.0),
         text(value).size(11.5).font(st::MONO).wrapping(Wrapping::None),
     ]
@@ -169,7 +170,7 @@ pub(super) fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
         let (i, c) = pair;
         let mut r = row![].spacing(18);
         for (k, v) in c.iter().enumerate() {
-            r = r.push(container(bar_line(format!("cœur {}", i * 2 + k), *v, format!("{v:.0} %"))).width(Length::Fill));
+            r = r.push(container(bar_line(format!("cœur {}", i * 2 + k), 56.0, *v, format!("{v:.0} %"))).width(Length::Fill));
         }
         if c.len() == 1 {
             r = r.push(Space::new().width(Length::Fill));
@@ -180,20 +181,20 @@ pub(super) fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
     let cpu = mon_card(
         "Processeur",
         text(s.cpu.map(|c| format!("{c:.0} %")).unwrap_or_else(|| "…".into())).size(13).font(st::MONO).color(level_color(cpu_total)).into(),
-        column![sparkline(&m.cpu_history, mon::HISTORY, 36.0, 5.0), cores].spacing(10).into(),
+        column![sparkline(&m.cpu_history, mon::HISTORY, 36.0, Length::Fill), cores].spacing(10).into(),
     );
 
     // Mémoire.
     let used_pct = s.mem_percent();
     let cache_pct = if s.mem_total_k == 0 { 0.0 } else { s.mem_cache_k as f32 * 100.0 / s.mem_total_k as f32 };
     let mut memb = column![
-        bar_line("utilisée".into(), used_pct, format!("{} / {}", mon::kib(s.mem_used_k), mon::kib(s.mem_total_k))),
-        bar_line("cache".into(), cache_pct, mon::kib(s.mem_cache_k)),
+        bar_line("utilisée".into(), 64.0, used_pct, format!("{} / {}", mon::kib(s.mem_used_k), mon::kib(s.mem_total_k))),
+        bar_line("cache".into(), 64.0, cache_pct, mon::kib(s.mem_cache_k)),
     ]
     .spacing(6);
     if s.swap_total_k > 0 {
         let p = s.swap_used_k as f32 * 100.0 / s.swap_total_k as f32;
-        memb = memb.push(bar_line("swap".into(), p, format!("{} / {}", mon::kib(s.swap_used_k), mon::kib(s.swap_total_k))));
+        memb = memb.push(bar_line("swap".into(), 64.0, p, format!("{} / {}", mon::kib(s.swap_used_k), mon::kib(s.swap_total_k))));
     } else {
         memb = memb.push(text("pas de swap").size(11).color(st::c().faint));
     }
@@ -244,9 +245,11 @@ pub(super) fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
 
     let mut side = column![memory, disks, network].spacing(10);
     if !s.temps.is_empty() {
+        // Noms de capteurs libres (« cpu-thermal », « nvme_composite »…) : la place du plus long, sans manger la jauge.
+        let w = s.temps.iter().map(|(n, _)| crate::fit::width(n, crate::fit::Face::Mono, 11.5).ceil()).fold(64.0, f32::max).min(120.0);
         let mut t = column![].spacing(6);
         for (n, v) in &s.temps {
-            t = t.push(bar_line(n.clone(), (*v / 100.0 * 100.0).min(100.0), format!("{v:.1} °C")));
+            t = t.push(bar_line(n.clone(), w, (*v / 100.0 * 100.0).min(100.0), format!("{v:.1} °C")));
         }
         side = side.push(mon_card("Températures", Space::new().into(), t.into()));
     }
@@ -256,7 +259,7 @@ pub(super) fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
         let on = m.sort == key;
         button(text(label).size(10.5).font(st::UI_SEMI).color(if on { st::c().accent } else { st::c().faint }))
             .style(st::ghost)
-            .padding([2, 4])
+            .padding([2, 0])
             .width(w)
             .on_press(Msg::MonSort(key))
     };
@@ -268,7 +271,9 @@ pub(super) fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
         head_btn("MÉM", ProcSort::Mem, Length::Fixed(60.0)),
         text("THR").size(10.5).font(st::UI_SEMI).color(st::c().faint).width(30),
     ]
-    .spacing(4)]
+    .spacing(4)
+    .padding([0, 4])
+    .align_y(Alignment::Center)]
     .spacing(1);
     for p in s.procs.iter().take(60) {
         let cc = if p.cpu >= 50.0 { st::c().danger } else if p.cpu >= 10.0 { st::c().star } else { st::c().text };

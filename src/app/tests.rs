@@ -8,7 +8,7 @@ use lucarne::remote::{connect, trust_host};
 mod testutil;
 
 #[path = "manuel.rs"]
-mod manuel;
+pub(crate) mod manuel;
 
 /// Isole la configuration et le dossier personnel (`~/.ssh/known_hosts`) dans
 /// un dossier temporaire : jamais ceux de l'utilisateur.

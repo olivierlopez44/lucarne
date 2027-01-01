@@ -51,12 +51,12 @@ FILMS["serie"] = [
   },
   {
     "centre": [
-      82.30000305175781,
+      83.5999984741211,
       8.699999809265137
     ],
     "clic": true,
     "curseur": [
-      82.30000305175781,
+      83.5999984741211,
       8.699999809265137
     ],
     "texte": "« Libérer le port » le prête à un outil de flash, sans fermer l'onglet.",
@@ -65,11 +65,11 @@ FILMS["serie"] = [
   {
     "centre": [
       95.19999694824219,
-      19.200000762939453
+      15.0
     ],
     "curseur": [
       95.19999694824219,
-      19.200000762939453
+      15.0
     ],
     "texte": "« Reprendre » ramène la console.",
     "zoom": 1.0

@@ -133,6 +133,7 @@ Ses films montrent la vraie interface, dessinée sans fenêtre avec des données
 ```
 cargo test --bin lucarne manuel -- --ignored             # tous (plusieurs minutes)
 cargo test --bin lucarne manuel::sudo -- --ignored       # un seul
+cargo test --bin lucarne manuel::captures -- --ignored   # images du README (docs/captures)
 ```
 
 Pour en ajouter un : un bloc `film!` dans `manuel.rs`, puis `<figure data-film="nom">` dans la page. Un test vérifie que la page et les images vont ensemble.

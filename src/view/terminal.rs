@@ -6,6 +6,7 @@ use iced_term::SearchStep;
 
 pub(super) fn view_terminal<'a>(
     tab: &'a Tab,
+    wide: bool,
     mon_open: bool,
     mon_on: bool,
     snippet_bar: Element<'a, Msg>,
@@ -121,14 +122,12 @@ pub(super) fn view_terminal<'a>(
     };
 
     let rec = tab.log_path.is_some();
-    let caption = if tab.local {
-        format!("Terminal local · {}", tab.session.host)
-    } else if serial {
-        format!("Port série · {}", tab.session.address())
-    } else {
-        "Terminal".into()
+    let caption = match (wide, tab.local) {
+        (true, true) => Some(format!("Terminal local · {}", tab.session.host)),
+        (true, false) if serial => Some(format!("Port série · {}", tab.session.address())),
+        _ => None,
     };
-    let free: Element<Msg> = if matches!(tab.files.conn, Conn::SerialOpen) {
+    let free = matches!(tab.files.conn, Conn::SerialOpen).then(|| {
         hint(
             button(row![icon(ic::STOP).size(13).color(st::c().muted), text("Libérer le port").size(11.5)].spacing(6).align_y(Alignment::Center))
                 .style(st::ghost)
@@ -136,58 +135,44 @@ pub(super) fn view_terminal<'a>(
                 .on_press(Msg::SerialPause(true)),
             "Fermer le port le temps qu'un autre programme (outil de flash…) l'utilise",
         )
-        .into()
-    } else {
-        Space::new().into()
-    };
-    let log_btn: Element<Msg> = if tab.local {
-        Space::new().into()
-    } else {
+    });
+    let log_btn = (!tab.local).then(|| {
+        let name = if rec { "Arrêter le journal" } else { "Journal" };
         row![
             hint(
                 button(
-                    row![
-                        icon(ic::REC).size(13).color(if rec { st::c().danger } else { st::c().muted }),
-                        text(if rec { "Arrêter le journal" } else { "Journal" }).size(11.5),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
+                    row![icon(ic::REC).size(13).color(if rec { st::c().danger } else { st::c().muted })]
+                        .push(wide.then(|| text(name).size(11.5)))
+                        .spacing(6)
+                        .align_y(Alignment::Center),
                 )
                 .style(st::ghost)
-                .padding([4, 8])
+                .padding([4, if wide { 8 } else { 5 }])
                 .on_press(Msg::ToggleLog),
-                "Enregistrer tout ce qui s'affiche, horodaté, dans un fichier texte",
+                if rec { "Arrêter le journal" } else { "Journal : enregistrer tout ce qui s'affiche, horodaté, dans un fichier texte" },
             ),
             hint(button(icon(ic::FOLDER_OPEN).size(13)).style(st::ghost).padding(5).on_press(Msg::OpenLogDir), "Dossier des journaux"),
         ]
-        .spacing(4)
-        .into()
-    };
-    let toolbar = row![
-        st::caption(&caption),
-        if rec {
-            Element::from(
-                row![icon(ic::REC).size(11).color(st::c().danger), text("journal en cours").size(11).color(st::c().danger)]
-                    .spacing(5)
-                    .align_y(Alignment::Center),
-            )
-        } else {
-            Space::new().into()
-        },
-        Space::new().width(Length::Fill),
-        free,
-        hint(button(icon(ic::SEARCH).size(13)).style(st::ghost).padding(5).on_press_maybe(tab.term.is_some().then_some(Msg::FindOpen)), "Rechercher dans le terminal (Ctrl+Maj+F)"),
-        log_btn,
-        hint(button(icon(ic::ERASER).size(13)).style(st::ghost).padding(5).on_press(Msg::TermClear), "Tout effacer (écran + historique)"),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
-
+        .align_y(Alignment::Center)
+    });
     // La recherche prend la place des commandes favorites, à la même hauteur.
     let snippet_bar = tab.find.as_ref().map_or(snippet_bar, find_bar);
+    let buttons = row![].push(free).push(
+        hint(button(icon(ic::SEARCH).size(13)).style(st::ghost).padding(5).on_press_maybe(tab.term.is_some().then_some(Msg::FindOpen)), "Rechercher dans le terminal (Ctrl+Maj+F)"),
+    )
+    .push(log_btn)
+    .push(hint(button(icon(ic::ERASER).size(13)).style(st::ghost).padding(5).on_press(Msg::TermClear), "Tout effacer (écran + historique)"))
+    .align_y(Alignment::Center);
+    let toolbar = row![]
+        .push(caption.map(|c| st::caption(&c)))
+        .push(container(snippet_bar).width(Length::Fill))
+        .push(buttons)
+        .spacing(8)
+        .align_y(Alignment::Center);
+
     // Hauteurs fixes : si le terminal change de taille, le shell (BusyBox
     // surtout) redessine son invite sur une nouvelle ligne.
-    let mut col = column![toolbar, container(snippet_bar).height(26).clip(true)].spacing(8).height(Length::Fill);
+    let mut col = column![container(toolbar).height(26).clip(true)].spacing(8).height(Length::Fill);
     if let Some(b) = banner {
         col = col.push(b);
     }
@@ -222,7 +207,7 @@ fn find_bar(f: &crate::app::Find) -> Element<'_, Msg> {
     };
     row![
         icon(ic::SEARCH).size(13).color(st::c().muted),
-        text_input("Rechercher dans le terminal et son historique", &f.query)
+        text_input("Rechercher dans le terminal", &f.query)
             .id(crate::app::find_id())
             .on_input(Msg::FindQuery)
             .on_submit(Msg::FindStep(SearchStep::Older))

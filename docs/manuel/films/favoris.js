@@ -7,7 +7,7 @@ FILMS["favoris"] = [
     "clic": true,
     "curseur": [
       70.5999984741211,
-      12.800000190734863
+      8.699999809265137
     ],
     "texte": "Un clic, ou la touche F7, envoie la commande.",
     "zoom": 1.4
@@ -56,7 +56,7 @@ FILMS["favoris"] = [
     "clic": true,
     "curseur": [
       80.69999694824219,
-      12.800000190734863
+      8.699999809265137
     ],
     "texte": "L'éclair rouge signale une commande qui arrête, efface ou reflashe.",
     "zoom": 1.4
@@ -68,7 +68,7 @@ FILMS["favoris"] = [
     ],
     "curseur": [
       88.5999984741211,
-      20.399999618530273
+      16.200000762939453
     ],
     "texte": "Celle-là demande toujours confirmation.",
     "zoom": 1.4

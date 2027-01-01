@@ -33,7 +33,7 @@ FILMS["sudo"] = [
     "clic": true,
     "curseur": [
       26.899999618530273,
-      44.400001525878906
+      45.0
     ],
     "texte": "Lucarne explique le refus et propose sudo.",
     "zoom": 1.35
@@ -46,7 +46,7 @@ FILMS["sudo"] = [
     "clic": true,
     "curseur": [
       24.700000762939453,
-      42.599998474121094
+      43.20000076293945
     ],
     "texte": "Le mot de passe sudo n'est demandé que s'il le faut, et reste en mémoire.",
     "zoom": 1.35
@@ -54,11 +54,11 @@ FILMS["sudo"] = [
   {
     "centre": [
       24.700000762939453,
-      42.599998474121094
+      43.20000076293945
     ],
     "curseur": [
       24.700000762939453,
-      42.599998474121094
+      43.20000076293945
     ],
     "texte": "L'envoi refusé est rejoué tout seul.",
     "zoom": 1.0

@@ -6,8 +6,8 @@ FILMS["performances"] = [
     ],
     "clic": true,
     "curseur": [
-      52.29999923706055,
-      97.30000305175781
+      47.29999923706055,
+      97.5999984741211
     ],
     "texte": "Sous le terminal : processeur, mémoire, disque, réseau, température.",
     "zoom": 1.6
@@ -26,25 +26,25 @@ FILMS["performances"] = [
   },
   {
     "centre": [
-      70.80000305175781,
-      48.599998474121094
+      70.5,
+      44.400001525878906
     ],
     "clic": true,
     "curseur": [
-      70.80000305175781,
-      48.599998474121094
+      70.5,
+      44.400001525878906
     ],
     "texte": "Les processus se trient par colonne.",
     "zoom": 1.0
   },
   {
     "centre": [
-      70.80000305175781,
-      48.599998474121094
+      70.5,
+      44.400001525878906
     ],
     "curseur": [
-      70.80000305175781,
-      48.599998474121094
+      70.5,
+      44.400001525878906
     ],
     "texte": "Rien à installer sur la cible : Lucarne lit /proc, même sous BusyBox.",
     "zoom": 1.0

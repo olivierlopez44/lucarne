@@ -32,18 +32,19 @@ impl App {
             );
         }
         let add = button(
-            row![icon(ic::PLUS).size(12), text(if list.is_empty() { "Commande favorite" } else { "" }).size(11.5)]
+            row![icon(ic::PLUS).size(12)]
+                .push(list.is_empty().then(|| text("Commande favorite").size(11.5)))
                 .spacing(4)
                 .align_y(Alignment::Center),
         )
         .style(st::ghost)
         .padding([3, 6])
         .on_press(Msg::NewSnippet);
-        r = r.push(hint(add, "Nouvelle commande favorite (bouton, raccourci, abréviation)"));
+        let mut manage = row![hint(add, "Nouvelle commande favorite (bouton, raccourci, abréviation)")];
         if !list.is_empty() {
-            r = r.push(hint(button(icon(ic::SETTINGS).size(12)).style(st::ghost).padding([3, 6]).on_press(Msg::OpenSnippets(None)), "Gérer les commandes"));
+            manage = manage.push(hint(button(icon(ic::SETTINGS).size(12)).style(st::ghost).padding([3, 6]).on_press(Msg::OpenSnippets(None)), "Gérer les commandes"));
         }
-        scrollable(r)
+        scrollable(r.push(manage))
             .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
             .width(Length::Fill)
             .into()

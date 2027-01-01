@@ -6,7 +6,7 @@ FILMS["chercher"] = [
     ],
     "clic": true,
     "curseur": [
-      87.4000015258789,
+      92.80000305175781,
       8.699999809265137
     ],
     "texte": "La loupe, ou Ctrl+Maj+F, cherche dans tout l'historique du terminal.",

@@ -43,8 +43,16 @@ fn conn_color(c: &Conn) -> Color {
 }
 
 impl App {
+    /// Largeur de la barre latérale.
+    fn left_width(&self) -> f32 {
+        let l = &self.store.layout;
+        if l.compact { COMPACT_WIDTH } else { l.sidebar_width }
+    }
+
     pub(crate) fn view(&self) -> Element<'_, Msg> {
         let layout = &self.store.layout;
+        // Terminal assez large pour un titre et des boutons en toutes lettres.
+        let wide = |files: f32| self.window_size.width - self.left_width() - files >= 640.0;
         let content: Element<Msg> = if self.prefs_open {
             view_prefs(self)
         } else if self.about_open {
@@ -67,13 +75,13 @@ impl App {
                     .height(Length::Fill)
                     .style(st::bg(st::c().bg)),
                 splitter(Split::Files, self.drag),
-                view_terminal(tab, false, false, self.snippet_bar(tab), self.snippet_confirm_banner()),
+                view_terminal(tab, wide(layout.files_width), false, false, self.snippet_bar(tab), self.snippet_confirm_banner()),
             ]
             .height(Length::Fill)
             .into()
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.serial.is_some()) {
             // Port série : pas de fichiers, toute la largeur pour le terminal.
-            view_terminal(tab, false, false, self.snippet_bar(tab), self.snippet_confirm_banner())
+            view_terminal(tab, wide(0.0), false, false, self.snippet_bar(tab), self.snippet_confirm_banner())
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)).filter(|t| t.vnc.is_some()) {
             vnc::view_vnc(tab)
         } else if let Some(tab) = self.active.and_then(|i| self.tabs.get(i)) {
@@ -83,7 +91,7 @@ impl App {
                     .height(Length::Fill)
                     .style(st::bg(st::c().bg)),
                 splitter(Split::Files, self.drag),
-                view_terminal(tab, self.mon_open, self.store.prefs.monitor, self.snippet_bar(tab), self.snippet_confirm_banner()),
+                view_terminal(tab, wide(layout.files_width), self.mon_open, self.store.prefs.monitor, self.snippet_bar(tab), self.snippet_confirm_banner()),
             ]
             .height(Length::Fill)
             .into()
@@ -179,17 +187,33 @@ impl App {
 
 // ---------------------------------------------------------------------------
 
-/// Date courte pour les listes : « 18/12 21:45 », ou « 18/12/2025 » si autre année.
+/// Date courte pour les listes, comme `ls` : « 18/12 21:45 », ou « 18/12/2025 » à plus de six mois.
 pub(crate) fn fmt_date(ts: i64) -> String {
-    use chrono::{Datelike, TimeZone};
+    use chrono::TimeZone;
     let Some(d) = chrono::Local.timestamp_opt(ts, 0).single() else { return String::new() };
-    if d.year() == chrono::Local::now().year() {
+    // Les films du manuel ont leur propre date : leurs images ne changent pas avec le calendrier.
+    #[cfg(test)]
+    let now = crate::app::tests::manuel::NOW;
+    #[cfg(not(test))]
+    let now = chrono::Local::now().timestamp();
+    if ts.abs_diff(now) < 182 * 24 * 3600 {
         d.format("%d/%m %H:%M").to_string()
     } else {
         d.format("%d/%m/%Y").to_string()
     }
 }
 
+#[cfg(test)]
+#[test]
+fn heure_affichee_pendant_six_mois() {
+    let now = crate::app::tests::manuel::NOW;
+    let day = 24 * 3600;
+    // Le 1er janvier, un fichier de la veille garde son heure.
+    assert!(fmt_date(now - 30 * day).contains(':'));
+    assert!(!fmt_date(now - 200 * day).contains(':'));
+    // Horloge de la cible déréglée : l'année aide à le voir.
+    assert!(!fmt_date(now + 400 * day).contains(':'));
+}
 
 fn hline<'a>() -> Element<'a, Msg> {
     container(Space::new()).height(1).width(Length::Fill).style(st::hairline).into()

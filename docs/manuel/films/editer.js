@@ -7,7 +7,7 @@ FILMS["editer"] = [
     "clic": true,
     "curseur": [
       26.799999237060547,
-      41.79999923706055
+      42.400001525878906
     ],
     "texte": "Clic droit sur le fichier à modifier…",
     "zoom": 1.4
@@ -20,7 +20,7 @@ FILMS["editer"] = [
     "clic": true,
     "curseur": [
       36.900001525878906,
-      48.5
+      49.099998474121094
     ],
     "texte": "… puis « Modifier sur le PC ». Il s'ouvre dans ton éditeur.",
     "zoom": 1.4
@@ -68,7 +68,7 @@ FILMS["editer"] = [
     ],
     "curseur": [
       34.20000076293945,
-      38.599998474121094
+      39.29999923706055
     ],
     "texte": "Si quelqu'un l'a changé entre-temps, rien n'est écrasé : c'est toi qui choisis.",
     "zoom": 1.4
