@@ -159,7 +159,7 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
     }
     let card = column![
         row![
-            container(icon(ic::TERMINAL).size(22).color(st::c().accent)).padding(12).style(st::notice(st::c().accent)),
+            st::logo(46),
             column![
                 text("Lucarne").size(20).font(st::UI_SEMI),
                 text(format!("Version {}", env!("CARGO_PKG_VERSION"))).size(12.5).color(st::c().muted),

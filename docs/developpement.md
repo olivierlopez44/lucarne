@@ -68,7 +68,7 @@ cargo packager --release --formats nsis            # Windows → target/packager
 cargo packager --release --formats deb,appimage    # Linux
 ```
 
-L'installeur Windows ne touche pas aux sessions (`%APPDATA%\lucarne`) ; à la désinstallation, une case (décochée par défaut) permet de les effacer. L'icône de l'exe vient de `assets/icon.ico`, intégrée par `build.rs`.
+L'installeur Windows ne touche pas aux sessions (`%APPDATA%\lucarne`) ; à la désinstallation, une case (décochée par défaut) permet de les effacer. L'icône de l'exe vient de `assets/icon.ico`, intégrée par `build.rs`. Le logo se dessine dans `assets/icon.svg` (48 px et plus) et `assets/icon-small.svg` (16 à 32 px) ; `icon.png` (256 px), `logo.png` (64 px, affiché dans l'application) et `icon.ico` en sont les rendus.
 
 ### Exécutable Windows par la CI GitLab
 

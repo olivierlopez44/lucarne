@@ -63,9 +63,7 @@ impl App {
 
     pub(super) fn view_sidebar(&self) -> Element<'_, Msg> {
         let brand = row![
-            container(icon(ic::TERMINAL).size(14).color(st::c().accent))
-                .padding(6)
-                .style(st::notice(st::c().accent)),
+            st::logo(26),
             text("Lucarne").size(14).font(st::UI_SEMI),
             Space::new().width(Length::Fill),
             hint(

@@ -1,7 +1,8 @@
 //! Charte graphique : sombre, neutre, un seul accent, bordures fines.
 
-use iced::widget::{button, container, progress_bar, text, text_input};
+use iced::widget::{button, container, image, progress_bar, text, text_input};
 use iced::{Background, Border, Color, Element, Font, Shadow, Theme, font};
+use std::sync::LazyLock;
 
 // ---------------------------------------------------------------- Polices
 
@@ -197,6 +198,12 @@ pub fn icon<'a>(code: char) -> text::Text<'a> {
     text(code.to_string()).font(ICONS).size(15).line_height(1.0)
 }
 
+pub fn logo(size: u32) -> image::Image {
+    // Une seule `Handle` : chaque `from_bytes` en crée une nouvelle, à redécoder.
+    static LOGO: LazyLock<image::Handle> = LazyLock::new(|| image::Handle::from_bytes(&include_bytes!("../assets/logo.png")[..]));
+    image(LOGO.clone()).width(size).height(size)
+}
+
 pub mod ic {
     pub const SERVER: char = '\u{e153}';
     pub const STAR: char = '\u{e176}';
@@ -221,7 +228,6 @@ pub mod ic {
     pub const UP: char = '\u{e04a}';
     pub const FOLDER_PLUS: char = '\u{e0d9}';
     pub const X: char = '\u{e1b2}';
-    pub const TERMINAL: char = '\u{e181}';
     pub const KEY: char = '\u{e4a3}';
     pub const LOCK: char = '\u{e10b}';
     pub const LINK: char = '\u{e0a2}';

@@ -246,7 +246,7 @@ impl App {
         });
         container(
             column![
-                container(icon(ic::TERMINAL).size(22).color(st::c().accent)).padding(14).style(st::notice(st::c().accent)),
+                st::logo(50),
                 text("Aucune connexion").size(16).font(st::UI_SEMI),
                 text("Choisis une session dans la liste, ou crée-en une nouvelle.").size(13).color(st::c().muted),
                 row![

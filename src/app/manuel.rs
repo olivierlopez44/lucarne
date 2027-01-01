@@ -279,7 +279,11 @@ fn save(img: &image::RgbImage, old: Option<&image::RgbImage>, file: &std::path::
     }
     let mut colors: Vec<_> = count.into_iter().collect();
     colors.sort_by_key(|&(c, n)| (std::cmp::Reverse(n), c));
-    let palette: Vec<[u8; 3]> = colors.iter().take(255).map(|c| c.0).collect();
+    // D'abord une couleur par famille (8 niveaux par canal), sinon les teintes rares, comme celles du logo, disparaissent.
+    let mut seen = std::collections::HashSet::new();
+    let (mut palette, rest): (Vec<_>, Vec<_>) = colors.iter().map(|c| c.0).partition(|c| seen.insert(c.map(|v| v >> 5)));
+    palette.extend(rest);
+    palette.truncate(255);
     let far = |a: &[u8; 3], b: &[u8; 3]| (0..3).map(|i| a[i].abs_diff(b[i]) as u32).map(|d| d * d).sum::<u32>();
     // 0 : transparent.
     let index: HashMap<[u8; 3], u8> = colors.iter().map(|(c, _)| (*c, 1 + (0..palette.len()).min_by_key(|&i| far(c, &palette[i])).unwrap() as u8)).collect();
