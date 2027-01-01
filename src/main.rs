@@ -29,6 +29,8 @@ fn main() -> iced::Result {
         .subscription(App::subscription)
         .theme(|_: &App| style::theme())
         .font(style::INTER_BYTES)
+        .font(style::inter(500))
+        .font(style::inter(600))
         .font(style::MONO_BYTES)
         .font(style::MONO_BOLD_BYTES)
         .font(style::MONO_ITALIC_BYTES)

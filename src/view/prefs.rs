@@ -80,7 +80,7 @@ pub(super) fn view_prefs(app: &App) -> Element<'_, Msg> {
                     container(icon(if p.log_auto { ic::CHECK } else { ' ' }).size(11).color(st::c().on_accent))
                         .center_x(16)
                         .center_y(16)
-                        .style(st::bg(if p.log_auto { st::c().accent } else { st::c().border_strong })),
+                        .style(st::bg_round(if p.log_auto { st::c().accent } else { st::c().border_strong }, 4.0)),
                     text("Enregistrer automatiquement chaque session").size(12.5),
                 ]
                 .spacing(10)
@@ -102,14 +102,11 @@ pub(super) fn view_prefs(app: &App) -> Element<'_, Msg> {
             .spacing(8),
         ]
         .spacing(6),
-        row![
-            Space::new().width(Length::Fill),
-            button(text("Fermer").size(13)).style(st::primary).padding([8, 16]).on_press(Msg::ClosePrefs),
-        ],
     ]
     .spacing(18);
 
-    page(form)
+    let close = button(text("Fermer").size(13)).style(st::primary).padding([8, 16]).on_press(Msg::ClosePrefs);
+    page(form, Some(row![Space::new().width(Length::Fill), close].into()))
 }
 
 fn pref_row<'a>(label: &'static str, ctrl: Element<'a, Msg>) -> Element<'a, Msg> {
@@ -185,5 +182,5 @@ pub(super) fn view_about<'a>() -> Element<'a, Msg> {
         .spacing(8),
     ]
     .spacing(14);
-    page(card)
+    page(card, None)
 }

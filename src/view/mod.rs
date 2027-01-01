@@ -244,32 +244,65 @@ impl App {
             .spacing(6)
             .align_x(Alignment::Center)
         });
-        container(
-            column![
-                st::logo(50),
-                text("Aucune connexion").size(16).font(st::UI_SEMI),
-                text("Choisis une session dans la liste, ou crée-en une nouvelle.").size(13).color(st::c().muted),
-                row![
-                    button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8))
-                        .style(st::primary)
-                        .padding([8, 14])
-                        .on_press(Msg::NewSession),
-                    button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(13)].spacing(8))
-                        .style(st::outline)
-                        .padding([8, 14])
-                        .on_press(Msg::OpenLocalTerm),
-                    button(row![icon(ic::BOOK).size(14), text("Manuel").size(13)].spacing(8)).style(st::outline).padding([8, 14]).on_press(Msg::OpenManual),
-                ]
-                .spacing(8),
-            ]
-            .push(reopen)
-            .spacing(12)
-            .align_x(Alignment::Center),
-        )
-        .center(Length::Fill)
-        .style(st::bg(st::c().bg))
-        .into()
+        let buttons = row![
+            button(row![icon(ic::PLUS).size(14), text("Nouvelle session").size(13)].spacing(8)).style(st::primary).padding([8, 14]).on_press(Msg::NewSession),
+            button(row![icon(ic::LAPTOP).size(14), text("Terminal local").size(13)].spacing(8)).style(st::outline).padding([8, 14]).on_press(Msg::OpenLocalTerm),
+            button(row![icon(ic::BOOK).size(14), text("Manuel").size(13)].spacing(8)).style(st::outline).padding([8, 14]).on_press(Msg::OpenManual),
+        ]
+        .spacing(8);
+
+        let (recent, favorites) = self.home_sessions();
+        let none = recent.is_empty() && favorites.is_empty();
+        let mut col = column![
+            st::logo(50),
+            text(if none { "Aucune connexion" } else { "Ouvrir une session" }).size(18).font(st::UI_SEMI),
+            text(if none { "Choisis une session dans la liste, ou crée-en une nouvelle." } else { "Un clic sur une carte connecte." }).size(13).color(st::c().muted),
+            buttons,
+        ]
+        .push(reopen)
+        .spacing(12)
+        .align_x(Alignment::Center);
+        for (title, list) in [("Récentes", recent), ("Favoris", favorites)] {
+            if !list.is_empty() {
+                let cards = row(list.into_iter().map(session_card)).spacing(CARD_GAP).wrap().vertical_spacing(CARD_GAP);
+                let section = column![st::caption(title), cards].spacing(8).width(3.0 * CARD + 2.0 * CARD_GAP);
+                col = col.push(container(section).padding(Padding { top: 14.0, ..Padding::ZERO }));
+            }
+        }
+        container(scrollable(container(col).center_x(Length::Fill).padding(24)).direction(thin_scroll()))
+            .center(Length::Fill)
+            .style(st::bg(st::c().bg))
+            .into()
     }
+
+    /// Cartes de l'accueil : dernières sessions ouvertes, puis favoris qui n'y sont pas déjà.
+    pub(crate) fn home_sessions(&self) -> (Vec<&Session>, Vec<&Session>) {
+        let recent: Vec<&Session> = self.store.layout.recent.iter().filter_map(|id| self.store.sessions.iter().find(|s| s.id == *id)).take(6).collect();
+        let favorites = self.store.sorted().into_iter().filter(|s| s.favorite && !recent.iter().any(|r| r.id == s.id)).take(6).collect();
+        (recent, favorites)
+    }
+}
+
+const CARD: f32 = 230.0;
+const CARD_GAP: f32 = 12.0;
+
+fn session_card(s: &Session) -> Element<'_, Msg> {
+    let room = CARD - 2.0 * 12.0 - 28.0 - 10.0 - if s.favorite { 22.0 } else { 0.0 };
+    let name = crate::fit::end(&s.label(), crate::fit::Face::Ui, 13.0, room);
+    let addr = crate::fit::middle(&s.address(), crate::fit::Face::Mono, 11.0, room, 6);
+    let line = row![
+        container(icon(sidebar::session_icon(s)).size(14).color(st::c().accent)).padding(7).style(st::bg_round(st::alpha(st::c().accent, 0.12), 7.0)),
+        column![
+            text(name).size(13).font(st::UI_MEDIUM).wrapping(Wrapping::None),
+            text(addr).size(11).font(st::MONO).color(st::c().faint).wrapping(Wrapping::None),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+    ]
+    .push(s.favorite.then(|| icon(ic::STAR).size(12).color(st::c().star)))
+    .spacing(10)
+    .align_y(Alignment::Center);
+    button(line).style(st::session_card).padding(12).width(CARD).on_press(Msg::Connect(s.id)).into()
 }
 
 /// Nom d'onglet ; si la même session est ouverte plusieurs fois : « Banc (2) ».
@@ -286,7 +319,7 @@ fn check_row<'a>(on: bool, label: &'a str, msg: Msg) -> Element<'a, Msg> {
             container(icon(if on { ic::CHECK } else { ' ' }).size(11).color(st::c().on_accent))
                 .center_x(16)
                 .center_y(16)
-                .style(st::bg(if on { st::c().accent } else { st::c().border_strong })),
+                .style(st::bg_round(if on { st::c().accent } else { st::c().border_strong }, 4.0)),
             text(label).size(12.5),
         ]
         .spacing(10)

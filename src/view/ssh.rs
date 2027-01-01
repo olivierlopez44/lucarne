@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::{HostField, HostForm, SshMsg, SshPage, SshScreen};
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::widget::{button, column, container, row, scrollable, text, text_input};
 
 const NO_RELAY: &str = "Aucun (connexion directe)";
 
@@ -193,7 +193,7 @@ fn view_form<'a>(s: &'a SshScreen, f: &'a HostForm) -> Element<'a, Msg> {
         relays.push(e.jump.clone());
     }
     let relay = if e.jump.is_empty() { NO_RELAY.to_string() } else { e.jump.clone() };
-    let relays = pick_list(relays, Some(relay), |r: String| send(SshMsg::Set(HostField::Jump, if r == NO_RELAY { String::new() } else { r })))
+    let relays = st::select(relays, Some(relay), |r: String| send(SshMsg::Set(HostField::Jump, if r == NO_RELAY { String::new() } else { r })))
         .text_size(13)
         .padding([8, 10])
         .width(Length::Fill);

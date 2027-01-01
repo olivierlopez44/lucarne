@@ -50,7 +50,7 @@ impl Film {
             // Sûr : avant la création du premier moteur de rendu.
             unsafe { std::env::set_var("ICED_TEST_BACKEND", "tiny-skia") };
             let fonts = [style::INTER_BYTES, style::MONO_BYTES, style::MONO_BOLD_BYTES, style::MONO_ITALIC_BYTES, style::MONO_BOLD_ITALIC_BYTES, style::ICONS_BYTES];
-            let settings = iced::Settings { fonts: fonts.into_iter().map(Into::into).collect(), ..Default::default() };
+            let settings = iced::Settings { fonts: fonts.into_iter().map(Into::into).chain([500, 600].map(|w| style::inter(w).into())).collect(), ..Default::default() };
             let _: Simulator<'_, Msg> = Simulator::with_size(settings.into(), SIZE, iced::widget::Space::new());
         });
         a.window_size = SIZE;
@@ -310,6 +310,7 @@ fn demo() -> Store {
     store.layout.sidebar_width = 230.0;
     store.layout.files_width = 440.0;
     store.layout.local_height = 270.0;
+    store.layout.recent = vec![2, 5];
     let list = [
         ("Passerelle", "192.168.1.50", "root", "Banc d'essai", true),
         ("Automate", "192.168.1.70", "admin", "Banc d'essai", false),
@@ -804,10 +805,13 @@ film!(reconnecter, |v| {
 film!(tunnels, |v| {
     let id = v.session("Passerelle");
     let _ = v.a.update(Msg::EditSession(id));
-    v.wheel = Some((Point::new(715.0, 400.0), 420.0));
+    v.wheel = Some((Point::new(715.0, 400.0), 3000.0));
+    let at = v.pos("Options avancées", 0);
+    v.focus(1.4, 715.0, at.y);
+    v.click("Dans la fiche de la session, déplie les options avancées.", at);
     let at = v.pos("Tunnel", 0);
     v.focus(1.4, 715.0, at.y);
-    v.click("Dans la fiche de la session, clique sur « + Tunnel ».", at);
+    v.click("Clique sur « + Tunnel ».", at);
     for t in [TunnelEd::Port(0, "8080".into()), TunnelEd::Host(0, "127.0.0.1".into()), TunnelEd::Dest(0, "80".into())] {
         let _ = v.a.update(Msg::Editor(Ed::Tunnel(t)));
     }

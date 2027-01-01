@@ -61,6 +61,7 @@ impl App {
             Ed::FollowCd(v) => s.follow_cd = v,
             Ed::OnConnect(v) => s.on_connect = v,
             Ed::Jump(v) => s.jump = v,
+            Ed::Advanced(v) => self.editor_advanced = v,
             Ed::Tunnel(ed) => {
                 // Vide : 0, à compléter ; autre chose qu'un port : ignoré.
                 let port = |old: &mut u16, v: String| *old = if v.is_empty() { 0 } else { v.parse().unwrap_or(*old) };
@@ -314,6 +315,11 @@ impl App {
                 else {
                     return Task::none();
                 };
+                // Enregistré avec la liste des onglets ouverts, qui change aussi.
+                let recent = &mut self.store.layout.recent;
+                recent.retain(|r| *r != id);
+                recent.insert(0, id);
+                recent.truncate(12);
                 let tab_id = self.new_id();
                 let relay = self.store.relay(&session);
                 let mut tab = Tab::remote(tab_id, session, relay);

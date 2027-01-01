@@ -20,12 +20,12 @@ fn meter<'a>(pct: f32, color: iced::Color, width: Length, height: f32) -> Elemen
     let filled = (pct.clamp(0.0, 100.0) * 10.0).round() as u16;
     let mut r = row![];
     if filled > 0 {
-        r = r.push(container(Space::new()).width(Length::FillPortion(filled)).height(height).style(st::bg(color)));
+        r = r.push(container(Space::new()).width(Length::FillPortion(filled)).height(height).style(st::bg_round(color, height / 2.0)));
     }
     if filled < 1000 {
         r = r.push(Space::new().width(Length::FillPortion(1000 - filled)).height(height));
     }
-    container(r.width(Length::Fill)).width(width).style(st::bg(st::c().border)).clip(true).into()
+    container(r.width(Length::Fill)).width(width).style(st::bg_round(st::c().border, height / 2.0)).clip(true).into()
 }
 
 /// Texte sur une ligne, coupé proprement s'il dépasse sa colonne.
@@ -54,41 +54,48 @@ fn mon_chip<'a>(ico: char, label: &'a str, value: String, pct: Option<f32>) -> E
     hint(r.push(text(value).size(11).font(st::MONO).wrapping(Wrapping::None)), label).into()
 }
 
+const CHIP_GAP: f32 = 12.0;
+
+/// Trop étroit : retire les mesures de plus haut rang plutôt que d'en couper
+/// une en deux. Elles restent dans la vue détaillée.
+fn drop_to_fit<T>(chips: &mut Vec<(u8, f32, T)>, room: f32) {
+    while chips.len() > 1 && chips.iter().map(|c| c.1 + CHIP_GAP).sum::<f32>() - CHIP_GAP > room {
+        let last = (0..chips.len()).max_by_key(|&i| chips[i].0).unwrap();
+        chips.remove(last);
+    }
+}
+
 /// Barre résumée sous le terminal ; un clic ouvre (ou ferme) le détail.
 pub(super) fn mon_bar(m: &Monitor, open: bool) -> Element<'_, Msg> {
     let content: Element<Msg> = match (&m.stats, &m.error) {
         (Some(s), _) => {
-            let cpu = s.cpu.map(|c| format!("{c:.0} %")).unwrap_or_else(|| "…".into());
-            let mut r = row![
-                sparkline(&m.cpu_history, m.cpu_history.len().min(16), 14.0, 2.0),
-                mon_chip(ic::CPU, "Processeur (tous les cœurs)", cpu, s.cpu),
-                mon_chip(
-                    ic::MEMORY,
-                    "Mémoire utilisée / totale",
-                    format!("{}/{}", mon::kib(s.mem_used_k), mon::kib(s.mem_total_k)),
-                    Some(s.mem_percent())
-                ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center);
-            if let Some(d) = s.main_disk() {
-                r = r.push(mon_chip(ic::HARD_DRIVE, "Disque principal", format!("{} {:.0} %", d.mount, d.percent()), Some(d.percent())));
-            }
-            r = r.push(mon_chip(
-                ic::NETWORK,
-                "Réseau : reçu / envoyé (hors lo)",
-                format!("↓{} ↑{}", mon::rate(s.rx_bps), mon::rate(s.tx_bps)),
-                None,
-            ));
-            if let Some(t) = s.max_temp() {
-                let c = if t >= 80.0 { st::c().danger } else if t >= 65.0 { st::c().star } else { st::c().text };
-                r = r.push(
-                    row![icon(ic::THERMO).size(12).color(st::c().muted), text(format!("{t:.0} °C")).size(11).font(st::MONO).color(c)]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                );
-            }
-            r.into()
+            let bar = iced::widget::responsive(move |size| {
+                let chars = |t: &str| crate::fit::width(t, crate::fit::Face::Mono, 11.0);
+                // (rang, largeur, mesure) ; largeurs de `mon_chip` : icône 12, jauge 26, espaces de 5.
+                let n = m.cpu_history.len().min(16);
+                let cpu = s.cpu.map(|c| format!("{c:.0} %")).unwrap_or_else(|| "…".into());
+                let mem = format!("{}/{}", mon::kib(s.mem_used_k), mon::kib(s.mem_total_k));
+                let net = format!("↓{} ↑{}", mon::rate(s.rx_bps), mon::rate(s.tx_bps));
+                let mut chips = vec![
+                    (5, n as f32 * 3.0, sparkline(&m.cpu_history, n, 14.0, 2.0)),
+                    (0, 48.0 + chars(&cpu), mon_chip(ic::CPU, "Processeur (tous les cœurs)", cpu, s.cpu)),
+                    (1, 48.0 + chars(&mem), mon_chip(ic::MEMORY, "Mémoire utilisée / totale", mem, Some(s.mem_percent()))),
+                ];
+                if let Some(d) = s.main_disk() {
+                    let disk = format!("{} {:.0} %", d.mount, d.percent());
+                    chips.push((4, 48.0 + chars(&disk), mon_chip(ic::HARD_DRIVE, "Disque principal", disk, Some(d.percent()))));
+                }
+                chips.push((3, 17.0 + chars(&net), mon_chip(ic::NETWORK, "Réseau : reçu / envoyé (hors lo)", net, None)));
+                if let Some(t) = s.max_temp() {
+                    let c = if t >= 80.0 { st::c().danger } else if t >= 65.0 { st::c().star } else { st::c().text };
+                    let temp = format!("{t:.0} °C");
+                    let chip = row![icon(ic::THERMO).size(12).color(st::c().muted), text(temp.clone()).size(11).font(st::MONO).color(c).wrapping(Wrapping::None)];
+                    chips.push((2, 16.0 + chars(&temp), chip.spacing(4).align_y(Alignment::Center).into()));
+                }
+                drop_to_fit(&mut chips, size.width);
+                row(chips.into_iter().map(|c| c.2)).spacing(CHIP_GAP).align_y(Alignment::Center).height(Length::Fill).into()
+            });
+            container(bar).height(18).into()
         }
         (None, Some(e)) => text(format!("Performances indisponibles : {e}")).size(11).color(st::c().faint).into(),
         (None, None) => text("Lecture des performances…").size(11).color(st::c().faint).into(),
@@ -286,4 +293,19 @@ pub(super) fn mon_detail(m: &Monitor) -> Element<'_, Msg> {
         .padding([4, 0])
         .height(Length::Fill)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn barre_etroite_retire_des_mesures_entieres() {
+        let ranks = |room| {
+            let mut c = vec![(2, 50.0, ()), (0, 50.0, ()), (1, 50.0, ())];
+            super::drop_to_fit(&mut c, room);
+            c.iter().map(|c| c.0).collect::<Vec<_>>()
+        };
+        assert_eq!(ranks(174.0), [2, 0, 1]); // 3 × 50 + 2 × 12 : tout juste
+        assert_eq!(ranks(173.0), [0, 1]);
+        assert_eq!(ranks(10.0), [0]);
+    }
 }

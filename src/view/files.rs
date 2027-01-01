@@ -830,25 +830,26 @@ fn file_list<'a>(
     empty: &'a str,
     scroll: [f32; 2],
 ) -> Element<'a, Msg> {
+    // Mêmes bords que les colonnes de `entry_row` : 4 px de marge de bouton, 2 px entre deux.
     let head = |label: &'static str, key: SortKey, width: Length| {
         let active = sort.0 == key;
-        let arrow = if !active { ' ' } else if sort.1 { ic::ARROW_DOWN } else { ic::ARROW_UP };
-        button(
-            row![
-                text(label).size(10.5).font(st::UI_SEMI).color(if active { st::c().text } else { st::c().faint }),
-                icon(arrow).size(10).color(st::c().muted),
-            ]
+        let arrow = || active.then(|| icon(if sort.1 { ic::ARROW_DOWN } else { ic::ARROW_UP }).size(10).color(st::c().muted));
+        let right = key == SortKey::Size;
+        let label = row![]
+            .push(if right { arrow() } else { None })
+            .push(text(label).size(10.5).font(st::UI_SEMI).color(if active { st::c().text } else { st::c().faint }))
+            .push(if right { None } else { arrow() })
             .spacing(3)
-            .align_y(Alignment::Center),
-        )
+            .align_y(Alignment::Center);
+        button(container(label).width(Length::Fill).align_x(if right { Alignment::End } else { Alignment::Start }))
         .style(st::ghost)
         .padding([2, 4])
         .width(width)
         .on_press(Msg::SortBy(pane, key))
     };
-    let mut header = row![head("NOM", SortKey::Name, Length::Fill), head("TAILLE", SortKey::Size, Length::Fixed(SIZE_COL + 8.0))].spacing(4);
+    let mut header = row![head("NOM", SortKey::Name, Length::Fill), head("TAILLE", SortKey::Size, Length::Fixed(SIZE_COL + 8.0))].spacing(2);
     if show_date {
-        header = header.push(head("MODIFIÉ", SortKey::Date, Length::Fixed(92.0)));
+        header = header.push(head("MODIFIÉ", SortKey::Date, Length::Fixed(DATE_COL + 8.0)));
     }
     // La largeur réelle de la liste décide où couper les noms trop longs.
     let body = iced::widget::responsive(move |size| {
@@ -873,12 +874,13 @@ fn file_list<'a>(
             .height(Length::Fill)
             .into()
     });
-    column![container(header).padding(Padding { left: 26.0, right: 6.0, top: 0.0, bottom: 2.0 }), body].into()
+    column![container(header).padding(Padding { left: 28.0, right: 4.0, top: 0.0, bottom: 2.0 }), body].into()
 }
 
 /// « 1023.9 Ko » en 11 px, police à chasse fixe.
 const SIZE_COL: f32 = 62.0;
-const DATE_COL: f32 = 92.0;
+/// « 22/12 09:02 ».
+const DATE_COL: f32 = 76.0;
 
 fn menu_item<'a>(ico: char, label: String, keys: impl text::IntoFragment<'a>, msg: Option<Msg>) -> Element<'a, Msg> {
     button(

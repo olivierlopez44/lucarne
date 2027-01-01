@@ -201,12 +201,13 @@ impl App {
     fn session_row<'a>(&'a self, s: &'a Session) -> Element<'a, Msg> {
         let tab = self.tabs.iter().find(|t| t.session.id == s.id);
         let open = tab.is_some();
+        let active = self.editor.is_none() && self.active.is_some_and(|i| self.tabs[i].session.id == s.id);
         let confirm = self.confirm_delete_session == Some(s.id);
         let hovered = self.hovered_session == Some(s.id) || confirm;
 
-        let leading = container(icon(if s.serial.is_some() { ic::CPU } else if s.is_screen() { ic::MONITOR } else { ic::SERVER }).size(14).color(if open { st::c().accent } else { st::c().muted }))
+        let leading = container(icon(session_icon(s)).size(14).color(if open { st::c().accent } else { st::c().muted }))
             .padding(7)
-            .style(st::bg(if open { st::alpha(st::c().accent, 0.12) } else { st::c().surface }));
+            .style(st::bg_round(if open { st::alpha(st::c().accent, 0.12) } else { st::c().surface }, 7.0));
 
         let one_line = |t: text::Text<'a>| t.wrapping(Wrapping::None).width(Length::Fill);
         // Place réelle du texte : largeur de la barre moins l'icône, les marges
@@ -254,7 +255,7 @@ impl App {
             line = line.push(container(Space::new().width(6).height(6)).style(st::dot(conn_color(&t.files.conn))));
         }
 
-        mouse_area(button(line).style(st::list_row).padding([6, 6]).width(Length::Fill).on_press(Msg::Connect(s.id)))
+        mouse_area(button(line).style(st::list_row(active)).padding([6, 6]).width(Length::Fill).on_press(Msg::Connect(s.id)))
             .on_middle_press(Msg::ConnectNew(s.id))
             .on_enter(Msg::HoverSession(Some(s.id)))
             .on_exit(Msg::HoverSession(None))
@@ -272,7 +273,7 @@ impl App {
                         container(icon(if t.broadcast_on { ic::CHECK } else { ' ' }).size(10).color(st::c().on_accent))
                             .center_x(14)
                             .center_y(14)
-                            .style(st::bg(if t.broadcast_on { st::c().star } else { st::c().border_strong })),
+                            .style(st::bg_round(if t.broadcast_on { st::c().star } else { st::c().border_strong }, 4.0)),
                     )
                     .style(st::ghost)
                     .padding(0)
@@ -297,9 +298,6 @@ impl App {
                 .padding(Padding { top: 4.0, bottom: 4.0, left: 10.0, right: 4.0 })
                 .on_press(Msg::SelectTab(i)),
             );
-        }
-        if self.tabs.is_empty() {
-            r = r.push(text("Aucune connexion ouverte").size(12).color(st::c().faint));
         }
         let bc = hint(
             button(
@@ -399,6 +397,10 @@ impl App {
         }
         container(col).align_right(Length::Fill).align_bottom(Length::Fill).padding(18).into()
     }
+}
+
+pub(super) fn session_icon(s: &Session) -> char {
+    if s.serial.is_some() { ic::CPU } else if s.is_screen() { ic::MONITOR } else { ic::SERVER }
 }
 
 /// Pastille du mode compact : les 3 premiers caractères du premier mot

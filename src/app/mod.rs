@@ -54,6 +54,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) struct App {
     pub(crate) store: Store,
     pub(crate) editor: Option<Session>,
+    /// Options avancées de la fiche dépliées.
+    pub(crate) editor_advanced: bool,
     pub(crate) confirm_delete_session: Option<u64>,
     pub(crate) hovered_session: Option<u64>,
     pub(crate) search: String,
@@ -145,6 +147,7 @@ impl App {
             store,
             reopen,
             editor: None,
+            editor_advanced: false,
             confirm_delete_session: None,
             hovered_session: None,
             search: String::new(),
@@ -295,6 +298,7 @@ impl App {
         self.snippets_open = false;
         self.snippet_form = None;
         self.editor = None;
+        self.editor_advanced = false;
         self.key_assist = KeyAssist::default(); // ni mot de passe ni résultat d'une fiche à l'autre
         if std::mem::take(&mut self.prefs_open) {
             self.save_store(); // les champs texte ne sont pas enregistrés à chaque lettre

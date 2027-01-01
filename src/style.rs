@@ -1,6 +1,7 @@
 //! Charte graphique : sombre, neutre, un seul accent, bordures fines.
 
-use iced::widget::{button, container, image, progress_bar, text, text_input};
+use iced::overlay::menu as list_menu;
+use iced::widget::{button, container, image, pick_list, progress_bar, text, text_input};
 use iced::{Background, Border, Color, Element, Font, Shadow, Theme, font};
 use std::sync::LazyLock;
 
@@ -18,6 +19,17 @@ pub const UI_MEDIUM: Font = Font { weight: font::Weight::Medium, ..UI };
 pub const UI_SEMI: Font = Font { weight: font::Weight::Semibold, ..UI };
 pub const MONO: Font = Font::with_name("JetBrains Mono");
 pub const ICONS: Font = Font::with_name("lucide");
+
+/// Inter, déclarée avec une autre graisse. La police variable ne s'annonce
+/// qu'en 400 : sans ces copies, le moteur de texte prend une police du système
+/// (Segoe UI…) pour les titres. Il dessine ensuite la vraie graisse.
+pub fn inter(weight: u16) -> Vec<u8> {
+    let mut font = INTER_BYTES.to_vec();
+    let table = font[12..].chunks_exact(16).find(|t| &t[..4] == b"OS/2").expect("police intégrée");
+    let at = u32::from_be_bytes(table[8..12].try_into().unwrap()) as usize + 4; // usWeightClass
+    font[at..at + 2].copy_from_slice(&weight.to_be_bytes());
+    font
+}
 
 // ---------------------------------------------------------------- Couleurs
 
@@ -379,19 +391,34 @@ pub fn danger_soft(_: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-/// Ligne de la liste des sessions (bouton pleine largeur).
-pub fn list_row(_: &Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Hovered => Some(alpha(c().overlay, 0.045)),
-        button::Status::Pressed => Some(alpha(c().overlay, 0.08)),
-        _ => None,
-    };
+/// Carte de session de l'écran d'accueil.
+pub fn session_card(_: &Theme, status: button::Status) -> button::Style {
+    let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
-        background: bg.map(Background::Color),
+        background: Some(c().surface.into()),
         text_color: c().text,
-        border: radius(8.0),
+        border: Border { color: if hover { alpha(c().accent, 0.6) } else { c().border }, width: 1.0, radius: 10.0.into() },
         shadow: Shadow::default(),
         snap: true,
+    }
+}
+
+/// Ligne de la liste des sessions (bouton pleine largeur).
+pub fn list_row(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = match status {
+            _ if active => Some(alpha(c().accent, 0.10)),
+            button::Status::Hovered => Some(alpha(c().overlay, 0.045)),
+            button::Status::Pressed => Some(alpha(c().overlay, 0.08)),
+            _ => None,
+        };
+        button::Style {
+            background: bg.map(Background::Color),
+            text_color: c().text,
+            border: radius(8.0),
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }
 
@@ -451,6 +478,11 @@ pub fn sidebar(_: &Theme) -> container::Style {
 
 pub fn bg(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style { background: Some(c.into()), ..Default::default() }
+}
+
+/// Aplat aux coins arrondis : cases à cocher, vignettes, jauges.
+pub fn bg_round(c: Color, r: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(c.into()), border: radius(r), ..Default::default() }
 }
 
 /// Poignée de redimensionnement (1 px, accent au survol / pendant le glissé).
@@ -652,6 +684,40 @@ pub fn input(_: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
+/// Liste déroulante, habillée comme un champ de saisie.
+pub fn select<'a, T, L, V, M>(options: L, selected: Option<V>, on_select: impl Fn(T) -> M + 'a) -> pick_list::PickList<'a, T, L, V, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    L: std::borrow::Borrow<[T]> + 'a,
+    V: std::borrow::Borrow<T> + 'a,
+    M: Clone,
+{
+    pick_list(options, selected, on_select)
+        .style(|_, status| pick_list::Style {
+            text_color: c().text,
+            placeholder_color: c().faint,
+            handle_color: c().muted,
+            background: c().field.into(),
+            border: Border {
+                color: match status {
+                    pick_list::Status::Active => c().border,
+                    pick_list::Status::Hovered => c().border_strong,
+                    pick_list::Status::Opened { .. } => alpha(c().accent, 0.7),
+                },
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+        })
+        .menu_style(|_| list_menu::Style {
+            background: c().menu.into(),
+            border: Border { color: c().border_strong, width: 1.0, radius: 8.0.into() },
+            text_color: c().text,
+            selected_text_color: c().text,
+            selected_background: alpha(c().accent, 0.16).into(),
+            shadow: Shadow { color: alpha(Color::BLACK, c().shadow), offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
+        })
+}
+
 /// Champ sans bordure (à l'intérieur d'un `field_box`).
 pub fn input_bare(_: &Theme, _: text_input::Status) -> text_input::Style {
     text_input::Style {
@@ -710,6 +776,14 @@ mod tests {
     use super::*;
 
     /// Règle WCAG AA : 4,5 pour 1 au moins entre un petit texte et son fond.
+    #[test]
+    fn inter_annonce_ses_graisses() {
+        for w in [500, 600] {
+            let font = inter(w);
+            assert_eq!(ttf_parser::Face::parse(&font, 0).unwrap().weight().to_number(), w);
+        }
+    }
+
     #[test]
     fn textes_lisibles_dans_les_deux_themes() {
         for p in [DARK, LIGHT] {

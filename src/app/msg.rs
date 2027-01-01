@@ -38,6 +38,8 @@ pub(crate) enum Ed {
     OnConnect(String),
     Jump(Option<u64>),
     Tunnel(TunnelEd),
+    /// Déplie ou replie les options avancées.
+    Advanced(bool),
     /// Réglages du port série ; aucun : session SSH.
     Serial(Option<serial::Settings>),
     /// Réglages de l'écran VNC.

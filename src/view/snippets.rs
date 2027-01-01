@@ -213,13 +213,13 @@ impl App {
         match &s.scope {
             Scope::Groupe(g) => {
                 scope = scope.push(
-                    iced::widget::pick_list(groups.clone(), Some(g.clone()), move |g| Msg::SnippetEdit(E::Scope(Scope::Groupe(g)))).text_size(12.5).padding([6, 10]),
+                    st::select(groups.clone(), Some(g.clone()), move |g| Msg::SnippetEdit(E::Scope(Scope::Groupe(g)))).text_size(12.5).padding([6, 10]),
                 )
             }
             Scope::Session(id) => {
                 let cur = sessions.iter().find(|x| x.id == *id).cloned();
                 scope = scope.push(
-                    iced::widget::pick_list(sessions.clone(), cur, |c: SessionChoice| Msg::SnippetEdit(E::Scope(Scope::Session(c.id)))).text_size(12.5).padding([6, 10]),
+                    st::select(sessions.clone(), cur, |c: SessionChoice| Msg::SnippetEdit(E::Scope(Scope::Session(c.id)))).text_size(12.5).padding([6, 10]),
                 )
             }
             Scope::Toutes => {}

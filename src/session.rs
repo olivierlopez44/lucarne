@@ -202,6 +202,9 @@ pub struct Layout {
     /// Sessions des onglets ouverts, pour les rouvrir au démarrage suivant.
     #[serde(default)]
     pub open_tabs: Vec<u64>,
+    /// Dernières sessions ouvertes, la plus récente en tête (écran d'accueil).
+    #[serde(default)]
+    pub recent: Vec<u64>,
 }
 
 fn default_local_height() -> f32 {
@@ -223,6 +226,7 @@ impl Default for Layout {
             local_sort: Default::default(),
             local_desc: false,
             open_tabs: vec![],
+            recent: vec![],
         }
     }
 }

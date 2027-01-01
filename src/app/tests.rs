@@ -2150,3 +2150,39 @@ fn commande_a_chaque_connexion() {
         assert_eq!(sent.as_deref(), Some(&b"cd /opt && ls\r"[..]), "une fois par shell, reconnexion comprise");
     }
 }
+
+/// Un tunnel à moitié rempli bloque « Enregistrer » : il reste visible même options repliées.
+#[test]
+fn options_avancees_repliees_sauf_tunnel_incomplet() {
+    let mut a = app();
+    let _ = a.update(Msg::NewSession);
+    let _ = a.update(Msg::Editor(Ed::Host("carte".into())));
+    let shown = |a: &App| iced_test::simulator(a.view()).find("Tunnels").is_ok();
+    assert!(!shown(&a));
+    let _ = a.update(Msg::Editor(Ed::Advanced(true)));
+    assert!(shown(&a));
+    let _ = a.update(Msg::Editor(Ed::Tunnel(TunnelEd::Add)));
+    let _ = a.update(Msg::Editor(Ed::Advanced(false)));
+    assert!(shown(&a));
+    let _ = a.update(Msg::Editor(Ed::Cancel));
+    let _ = a.update(Msg::NewSession);
+    assert!(!shown(&a), "chaque fiche s'ouvre repliée");
+}
+
+#[test]
+fn accueil_recentes_puis_favoris_sans_doublon() {
+    let mut a = app();
+    for (id, favorite) in [(1, true), (2, false), (3, true)] {
+        let mut s = Session::new(id);
+        (s.host, s.favorite) = (format!("carte{id}"), favorite);
+        a.store.sessions.push(s);
+    }
+    a.store.layout.recent = vec![1, 2, 99]; // 99 : supprimée depuis
+    let ids = |a: &App| {
+        let (r, f) = a.home_sessions();
+        (r.iter().map(|s| s.id).collect::<Vec<_>>(), f.iter().map(|s| s.id).collect::<Vec<_>>())
+    };
+    assert_eq!(ids(&a), (vec![1, 2], vec![3]));
+    let _ = a.update(Msg::Connect(2));
+    assert_eq!(ids(&a), (vec![2, 1], vec![3]), "la dernière ouverte passe en tête");
+}

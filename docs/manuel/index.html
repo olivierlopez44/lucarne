@@ -172,7 +172,7 @@ figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 5
 <ul>
 <li>Le mot de passe est demandé une seule fois pour le terminal et les fichiers. Il reste en mémoire, jamais sur le disque.</li>
 <li><b>Empreinte</b>&nbsp;: elle prouve que tu parles à la bonne machine. Si elle change (carte reflashée, par exemple), Lucarne te prévient et un bouton remplace l'ancienne.</li>
-<li><b>Dossiers de départ</b>&nbsp;: règle-les dans la fiche, pour la cible et pour le PC. Par défaut, chaque session rouvre là où tu t'étais arrêté.</li>
+<li><b>Dossiers de départ</b>&nbsp;: règle-les dans la fiche, sous «&nbsp;Options avancées&nbsp;», pour la cible et pour le PC. Par défaut, chaque session rouvre là où tu t'étais arrêté.</li>
 <li><b>Commande à la connexion</b>&nbsp;: par exemple <code>cd /opt/app &amp;&amp; tail -f app.log</code>. Elle est relancée après chaque reconnexion. Elle est enregistrée en clair&nbsp;: n'y mets pas de mot de passe.</li>
 </ul>
 </section>
@@ -194,6 +194,7 @@ figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 5
 <li><b>Rechercher</b>&nbsp;: <kbd>Ctrl+F</kbd>, sur le nom, l'adresse, l'utilisateur et le groupe.</li>
 <li><b>Au survol d'une session</b>&nbsp;: favori, nouvelle connexion, dupliquer, modifier, supprimer.</li>
 <li><b>Un deuxième onglet sur la même cible</b>&nbsp;: <kbd>Ctrl</kbd>+clic ou clic molette sur la session.</li>
+<li><b>Accueil</b>&nbsp;: sans onglet ouvert, tes dernières sessions et tes favoris sont proposés en cartes. Un clic connecte.</li>
 <li><b>Rouvrir la dernière fois</b>&nbsp;: au démarrage, un bouton rouvre les onglets qui étaient là à la fermeture. Rien ne se connecte sans ce clic.</li>
 <li><b>Importer</b>&nbsp;: «&nbsp;Nouvelle session&nbsp;», puis «&nbsp;Importer ~/.ssh/config&nbsp;». Tu peux recommencer&nbsp;: seules les nouvelles machines sont ajoutées. Ce qui ne marcherait pas est écarté et signalé.</li>
 </ul>
@@ -259,7 +260,7 @@ figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 5
 <ul>
 <li><b>Trier</b>&nbsp;: clique sur Nom, Taille ou Modifié. Un deuxième clic inverse l'ordre.</li>
 <li><b>Au clavier</b>&nbsp;: clique dans une liste, puis <kbd>↑</kbd> <kbd>↓</kbd> pour choisir, <kbd>Entrée</kbd> pour ouvrir, <kbd>Retour arrière</kbd> pour remonter. Attention&nbsp;: <kbd>Entrée</kbd> sur un fichier le transfère, comme un double-clic.</li>
-<li><b>Suivre le terminal</b>&nbsp;: avec cette option de la fiche, le panneau de la cible va dans le même dossier que ton <code>cd</code>.</li>
+<li><b>Suivre le terminal</b>&nbsp;: avec cette option avancée de la fiche, le panneau de la cible va dans le même dossier que ton <code>cd</code>.</li>
 <li>Un bouton de la barre d'outils masque ou affiche «&nbsp;Ce PC&nbsp;».</li>
 </ul>
 </section>
@@ -383,7 +384,7 @@ figcaption { min-height: 3.2em; margin-top: 4px; font-size: 16px; font-weight: 5
 
 <section id="relais">
 <h3>Passer par un relais</h3>
-<p>La cible n'est joignable que depuis une autre machine&nbsp;? Crée une session pour cette machine. Puis, dans la fiche de la cible, choisis-la sous «&nbsp;Passer par un relais&nbsp;».</p>
+<p>La cible n'est joignable que depuis une autre machine&nbsp;? Crée une session pour cette machine. Puis, dans la fiche de la cible, déplie «&nbsp;Options avancées&nbsp;» et choisis-la sous «&nbsp;Passer par un relais&nbsp;».</p>
 <ul>
 <li>Terminal, fichiers et reconnexion passent alors par elle. C'est l'équivalent de <code>ProxyJump</code>.</li>
 <li>Un seul relais par session. S'il manque, Lucarne ne se connecte jamais en direct.</li>

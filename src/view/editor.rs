@@ -1,7 +1,7 @@
 //! Fiche d'une session.
 
 use super::*;
-use iced::widget::{Space, button, column, container, pick_list, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use lucarne::serial::{BAUDS, Flow, Parity, Settings};
 
 pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> {
@@ -108,7 +108,7 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
         );
     }
     if let Some(p) = &s.serial {
-        return page(form.push(serial_fields(app, p)).push(footer(s)));
+        return page(form.push(serial_fields(app, p)), Some(footer(s)));
     }
     form = form
         .push(
@@ -123,30 +123,14 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
             input(if s.is_screen() { "" } else { "root" }, &s.user, Ed::User).font(st::MONO).into(),
         ));
     if let Some(v) = &s.vnc {
-        return page(form.push(vnc_fields(v)).push(footer(s)));
+        return page(form.push(vnc_fields(v)), Some(footer(s)));
     }
     if let Some(r) = &s.rdp {
         let note = text("La connexion est toujours chiffrée. Lucarne te montre l'empreinte du certificat au premier contact, puis vérifie que c'est toujours le même. Le mot de passe est demandé à la connexion.");
         form = form.push(note.size(11.5).color(st::c().muted)).push(r.cert.as_ref().map(|f| kept_cert(f, Ed::Rdp(Default::default()))));
-        return page(form.push(footer(s)));
+        return page(form, Some(footer(s)));
     }
     form = form.push(field("Authentification", auth.into()));
-
-    // Relais : une autre session, elle-même jointe en direct.
-    let mut relays = vec![Relay { id: None, label: "Aucun (connexion directe)".into() }];
-    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none() && r.is_ssh()).map(|r| Relay { id: Some(r.id), label: r.label() }));
-    if relays.len() > 1 || s.jump.is_some() {
-        let chosen = relays.iter().find(|r| r.id == s.jump).cloned();
-        form = form.push(field(
-            "Passer par un relais (ProxyJump)",
-            pick_list(relays, chosen, |r: Relay| Msg::Editor(Ed::Jump(r.id)))
-                .placeholder("Relais introuvable ou inutilisable")
-                .text_size(13)
-                .padding([8, 10])
-                .width(Length::Fill)
-                .into(),
-        ));
-    }
 
     if s.auth == AuthMethod::Key {
         form = form.push(field(
@@ -199,6 +183,43 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
         form = form.push(container(card).padding(12).width(Length::Fill).style(st::notice(st::c().accent)));
     }
 
+    // Un tunnel incomplet empêche d'enregistrer : ne pas le cacher.
+    let open = app.editor_advanced || s.tunnels.iter().any(|t| !t.is_complete());
+    let summary = if open { String::new() } else { crate::fit::end(&advanced_summary(s), crate::fit::Face::Ui, 11.5, 380.0) };
+    form = form.push(
+        button(
+            row![
+                icon(if open { ic::CHEVRON_DOWN } else { ic::CHEVRON_RIGHT }).size(13).color(st::c().muted),
+                text("Options avancées").size(12.5).font(st::UI_MEDIUM),
+                text(summary).size(11.5).color(st::c().faint).width(Length::Fill).align_x(Alignment::End).wrapping(Wrapping::None),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .style(st::outline)
+        .padding([9, 12])
+        .width(Length::Fill)
+        .on_press(Msg::Editor(Ed::Advanced(!open))),
+    );
+    if !open {
+        return page(form, Some(footer(s)));
+    }
+
+    // Relais : une autre session, elle-même jointe en direct.
+    let mut relays = vec![Relay { id: None, label: "Aucun (connexion directe)".into() }];
+    relays.extend(sessions.iter().filter(|r| r.id != s.id && r.jump.is_none() && r.is_ssh()).map(|r| Relay { id: Some(r.id), label: r.label() }));
+    if relays.len() > 1 || s.jump.is_some() {
+        let chosen = relays.iter().find(|r| r.id == s.jump).cloned();
+        form = form.push(field(
+            "Passer par un relais (ProxyJump)",
+            st::select(relays, chosen, |r: Relay| Msg::Editor(Ed::Jump(r.id)))
+                .placeholder("Relais introuvable ou inutilisable")
+                .text_size(13)
+                .padding([8, 10])
+                .width(Length::Fill)
+                .into(),
+        ));
+    }
     form = form
         .push(
             row![
@@ -242,10 +263,8 @@ pub(super) fn view_editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Msg> 
             "Écrire les fichiers via sudo",
             "Pour un compte non root : envoi dans /tmp puis déplacement en root. Sinon, l'appli te le proposera au premier refus.",
             Ed::UseSudo(!s.use_sudo),
-        ))
-        .push(Space::new().height(4))
-        .push(footer(s));
-    page(form)
+        ));
+    page(form, Some(footer(s)))
 }
 
 fn footer(s: &Session) -> Element<'_, Msg> {
@@ -257,6 +276,24 @@ fn footer(s: &Session) -> Element<'_, Msg> {
     .spacing(8)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// Ce qui est réglé dans les options avancées repliées ; rien : ce qu'on y trouve.
+fn advanced_summary(s: &Session) -> String {
+    let n = s.tunnels.len();
+    let set: Vec<String> = [
+        (s.jump.is_some(), "relais".into()),
+        (!s.start_dir.trim().is_empty() || !s.local_dir.trim().is_empty(), "dossiers de départ".into()),
+        (!s.on_connect.trim().is_empty(), "commande".into()),
+        (n > 0, if n > 1 { format!("{n} tunnels") } else { "1 tunnel".into() }),
+        (!s.remember_dirs, "derniers dossiers ignorés".into()),
+        (s.follow_cd, "suit le terminal".into()),
+        (s.use_sudo, "sudo".into()),
+    ]
+    .into_iter()
+    .filter_map(|(on, label)| on.then_some(label))
+    .collect();
+    if set.is_empty() { "Relais, dossiers, commande, tunnels, sudo".into() } else { format!("Actif : {}", set.join(", ")) }
 }
 
 /// Ports de la cible ouverts sur le PC.
@@ -395,12 +432,12 @@ fn serial_fields<'a>(app: &'a App, p: &'a Settings) -> Element<'a, Msg> {
         ),
         bauds.wrap(),
         row![
-            field("Bits de données", pick_list([8u8, 7], Some(p.data_bits), move |v| send(Settings { data_bits: v, ..by_data.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
-            field("Parité", pick_list([Parity::None, Parity::Even, Parity::Odd], Some(p.parity), move |v| send(Settings { parity: v, ..by_parity.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
-            field("Bits d'arrêt", pick_list([1u8, 2], Some(p.stop_bits), move |v| send(Settings { stop_bits: v, ..by_stop.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+            field("Bits de données", st::select([8u8, 7], Some(p.data_bits), move |v| send(Settings { data_bits: v, ..by_data.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+            field("Parité", st::select([Parity::None, Parity::Even, Parity::Odd], Some(p.parity), move |v| send(Settings { parity: v, ..by_parity.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+            field("Bits d'arrêt", st::select([1u8, 2], Some(p.stop_bits), move |v| send(Settings { stop_bits: v, ..by_stop.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
         ]
         .spacing(10),
-        field("Contrôle de flux", pick_list([Flow::None, Flow::Hardware, Flow::Software], Some(p.flow), move |v| send(Settings { flow: v, ..by_flow.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
+        field("Contrôle de flux", st::select([Flow::None, Flow::Hardware, Flow::Software], Some(p.flow), move |v| send(Settings { flow: v, ..by_flow.clone() })).text_size(13).padding([8, 10]).width(Length::Fill).into()),
         text("Une console de boot est presque toujours en 115200, 8 bits, sans parité, 1 bit d'arrêt, sans contrôle de flux.").size(11).color(st::c().faint),
     ]
     .spacing(12)
@@ -408,19 +445,17 @@ fn serial_fields<'a>(app: &'a App, p: &'a Settings) -> Element<'a, Msg> {
 }
 
 /// Page centrée : défile quand la fenêtre est trop courte (petit écran, zoom).
-pub(super) fn page<'a>(form: iced::widget::Column<'a, Msg>) -> Element<'a, Msg> {
-    container(
-        scrollable(
+/// Les boutons de `footer` restent visibles sous la partie qui défile.
+pub(super) fn page<'a>(form: iced::widget::Column<'a, Msg>, footer: Option<Element<'a, Msg>>) -> Element<'a, Msg> {
+    let scroll = scrollable(
             container(container(form).padding(28).max_width(620).style(st::card))
                 .center_x(Length::Fill)
                 .padding(Padding { top: 40.0, bottom: 40.0, ..Padding::ZERO }),
         )
         .direction(thin_scroll())
-        .height(Length::Fill),
-    )
-    .height(Length::Fill)
-    .style(st::bg(st::c().bg))
-    .into()
+        .height(Length::Fill);
+    let footer = footer.map(|f| column![hline(), container(container(f).padding([12, 28]).max_width(620)).center_x(Length::Fill)]);
+    container(column![scroll].push(footer)).height(Length::Fill).style(st::bg(st::c().bg)).into()
 }
 
 /// Choix de la session relais.
@@ -443,7 +478,7 @@ fn option<'a>(on: bool, label: &'a str, detail: &'a str, ed: Ed) -> Element<'a, 
             container(icon(if on { ic::CHECK } else { ' ' }).size(11).color(st::c().bg))
                 .center_x(16)
                 .center_y(16)
-                .style(st::bg(if on { st::c().accent } else { st::c().border_strong })),
+                .style(st::bg_round(if on { st::c().accent } else { st::c().border_strong }, 4.0)),
             column![text(label).size(12.5), text(detail).size(11).color(st::c().faint)].spacing(2),
         ]
         .spacing(10)
@@ -453,4 +488,18 @@ fn option<'a>(on: bool, label: &'a str, detail: &'a str, ed: Ed) -> Element<'a, 
     .padding([4, 2])
     .on_press(Msg::Editor(ed))
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_repliees_resumees() {
+        let mut s = Session::new(1);
+        assert!(!advanced_summary(&s).starts_with("Actif"), "une session neuve n'a rien de réglé");
+        s.use_sudo = true;
+        s.tunnels = vec![Default::default(); 2];
+        assert_eq!(advanced_summary(&s), "Actif : 2 tunnels, sudo");
+    }
 }
