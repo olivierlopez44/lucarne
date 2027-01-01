@@ -78,6 +78,12 @@ Lucarne n'a besoin que de **SSH et d'un shell**. Terminal et fichiers partagent 
 
 - **Copier d'une cible à l'autre** : clic droit sur un fichier, « Envoyer vers » un autre onglet. Une image compilée sur un serveur va droit sur la carte, vérifiée par MD5, sans copie sur le PC.
 
+**Nouveau dans la 0.10.0** :
+
+- **Nouveau logo**, et un écran d'accueil : tes sessions récentes et tes favoris en cartes, un clic connecte.
+- **Fiche de session plus courte** : les options avancées sont repliées et résumées, « Enregistrer » reste toujours visible.
+- **Plus de place pour le terminal** : commandes favorites, recherche et journal sur une seule ligne. « Envoyer… » et « Récupérer » sont écrits en toutes lettres.
+
 Le [guide](docs/guide.md) décrit chaque fonction, les raccourcis clavier et les limites connues.
 
 ## En images
